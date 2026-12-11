@@ -1,4 +1,4 @@
-const CACHE='presupuesto-rgj-v2';
+const CACHE='presupuesto-rgj-v3';
 const ASSETS=[
   '/presupuesto-familiar/',
   '/presupuesto-familiar/index.html',
