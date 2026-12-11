@@ -389,23 +389,50 @@ let COL=JSON.parse(localStorage.getItem('pf_col')||'{}');
 
 function emptyM(){return{ing:[0,0,0],gas:new Array(EC).fill(0),deu:[0,0,0,0,0]};}
 
+// Estructura: D.year/D.ai/D.months son el año que se está viendo.
+// Los demás años se guardan en D.years["AAAA"]={ai,months}.
+// Datos viejos sin D.years quedan como el año que tenían seleccionado.
+function normalizeD(){
+  if(!D||typeof D!=='object')D={};
+  if(!D.year)D.year=new Date().getFullYear();
+  if(!D.months)D.months={};
+  for(let m=0;m<12;m++)if(!D.months[m])D.months[m]=emptyM();
+  if(!D.years||typeof D.years!=='object')D.years={};
+  delete D.years[String(D.year)]; // el año activo vive en D.months, no duplicado
+}
+
 function loadD(){
   try{
     const r=localStorage.getItem('pf_rgj_v2');
     if(r){D=JSON.parse(r);}else{
-      D={year:2025,ai:0,months:{}};
+      D={year:new Date().getFullYear(),ai:0,months:{},years:{}};
       for(let m=0;m<12;m++)D.months[m]=ED[m]?JSON.parse(JSON.stringify(ED[m])):emptyM();
     }
-    for(let m=0;m<12;m++)if(!D.months[m])D.months[m]=emptyM();
-  }catch(e){D={year:2025,ai:0,months:{}};for(let m=0;m<12;m++)D.months[m]=emptyM();}
+  }catch(e){D={year:new Date().getFullYear(),ai:0,months:{},years:{}};}
+  normalizeD();
 }
 
-function saveD(silent){
+// silent: no mostrar el aviso. localOnly: guardar solo en este dispositivo
+// (se usa al recibir datos de la nube, para no devolverlos otra vez).
+function saveD(silent,localOnly){
   try{
     localStorage.setItem('pf_rgj_v2',JSON.stringify(D));
     if(!silent) toast('Guardado ✓');
   }catch(e){toast('Error al guardar');}
-  scheduleSave();
+  if(!localOnly)scheduleSave();
+}
+
+// Cambia el año visible: guarda el actual en D.years y carga el nuevo (vacío si no existe)
+function switchYear(y){
+  y=+y;if(!y||y===+D.year)return;
+  D.years[String(D.year)]={ai:+D.ai||0,months:D.months};
+  const next=D.years[String(y)];
+  delete D.years[String(y)];
+  D.year=y;
+  D.ai=next?(+next.ai||0):0;
+  D.months=next?next.months:{};
+  for(let m=0;m<12;m++)if(!D.months[m])D.months[m]=emptyM();
+  saveD(true);
 }
 
 // ── CALCULATIONS ──────────────────────────────────────────────────────────
@@ -440,7 +467,7 @@ function fShort(n){const v=Math.abs(Math.round(+n||0));return(n<0?'-':'')+'$'+(v
 
 // ── VIEW ──────────────────────────────────────────────────────────────────
 function setView(v){V=v;renderSB();renderC();if(window.innerWidth<=640)closeSB();}
-function changeYear(d){D.year=(D.year||2025)+d;saveD(true);renderSB();renderC();}
+function changeYear(d){switchYear((+D.year||new Date().getFullYear())+d);renderSB();renderC();}
 
 function renderSB(){
   const yr=D.year||2025;
@@ -498,7 +525,7 @@ function toggleYrDrop(){
 }
 
 function selectYear(y){
-  D.year=y;saveD(true);
+  switchYear(y);
   document.getElementById('yr-lbl').textContent=y;
   const yd=document.getElementById('yr-dropdown');
   const btn=document.getElementById('yr-btn');
@@ -1010,12 +1037,26 @@ function renderCharts(){
 function resetAll(){
   const r1=confirm('¿Borrar TODOS los datos del presupuesto?\nEsta acción no se puede deshacer.');
   if(!r1)return;
-  const r2=confirm('¿Estás seguro? Se borrarán los 12 meses de todos los años.');
+  const enNube=!!fsAuth.currentUser;
+  const r2=confirm('¿Estás seguro? Se borrarán los 12 meses de todos los años'+(enNube?', también en la nube y en el otro dispositivo.':'.'));
   if(!r2)return;
-  const empty={year:new Date().getFullYear(),ai:0,months:{}};
+  const empty={year:new Date().getFullYear(),ai:0,months:{},years:{}};
   for(let m=0;m<12;m++) empty.months[m]=emptyM();
-  localStorage.setItem('pf_rgj_v2',JSON.stringify(empty));
-  location.reload();
+  if(syncTimer){clearTimeout(syncTimer);syncTimer=null;}
+  if(enNube){
+    setDriveStatus('syncing');
+    BUDGET_DOC.set(empty).then(()=>{
+      localStorage.setItem('pf_rgj_v2',JSON.stringify(empty));
+      location.reload();
+    }).catch(e=>{
+      console.error(e);
+      setDriveStatus('error','Error al borrar');
+      toast('No se pudo borrar en la nube. No se borró nada.');
+    });
+  }else{
+    localStorage.setItem('pf_rgj_v2',JSON.stringify(empty));
+    location.reload();
+  }
 }
 
 function exportData(){
@@ -1027,7 +1068,7 @@ function exportData(){
 function importData(ev){
   const f=ev.target.files[0];if(!f)return;
   const r=new FileReader();
-  r.onload=e=>{try{D=JSON.parse(e.target.result);saveD();setView(V);toast('Importado ✓');}catch(e){toast('Error al importar');}};
+  r.onload=e=>{try{D=JSON.parse(e.target.result);normalizeD();saveD();setView(V);toast('Importado ✓');}catch(e){toast('Error al importar');}};
   r.readAsText(f);
 }
 
@@ -1146,8 +1187,8 @@ fsAuth.onAuthStateChanged(user=>{
       if(snap.metadata.hasPendingWrites)return; // eco de nuestra propia escritura: ignorar
       if(snap.exists){
         D=snap.data();
-        for(let m=0;m<12;m++)if(!D.months[m])D.months[m]=emptyM();
-        saveD(true);
+        normalizeD();
+        saveD(true,true); // solo local: no reenviar a la nube lo que acaba de llegar
         renderSB();renderC();
         if(!firstSnapshot)toast('☁️ Actualizado');
       }else if(firstSnapshot){
@@ -1200,7 +1241,7 @@ function saveToFirestore(){
 
 function scheduleSave(){
   if(syncTimer)clearTimeout(syncTimer);
-  syncTimer=setTimeout(()=>saveToFirestore(),3000);
+  syncTimer=setTimeout(()=>{syncTimer=null;saveToFirestore();},3000);
 }
 
 // ── MOBILE MENU ────────────────────────────────────────────────────────────
