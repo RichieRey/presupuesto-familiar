@@ -220,6 +220,28 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 .qa-fq-ed{border:none;border-left:1px solid #BFDBFE;background:none;padding:0 9px;cursor:pointer;color:var(--muted);font-size:14px}
 .qa-acts{display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:4px}
 .qa-acts .btn{justify-content:center;padding:12px!important;font-size:15px!important}
+.qa-multi-btn{width:100%;padding:9px 10px;border:1px dashed #93C5FD;border-radius:10px;background:#F8FAFC;color:#1D4ED8;font-size:13px;font-weight:600;cursor:pointer;text-align:center}
+.qa-multi-btn:active{background:#EFF6FF}
+/* Varios gastos de una */
+#qm-ov{display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:61;align-items:flex-end;justify-content:center}
+#qm-ov.open{display:flex}
+#qm-sheet{background:#fff;width:100%;max-width:440px;max-height:92vh;overflow-y:auto;border-radius:16px 16px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
+@media(min-width:641px){#qm-ov{align-items:center}#qm-sheet{border-radius:16px}}
+#qm-sheet h3{font-size:16px;font-weight:700}
+#qm-sheet .qa-sub{font-size:12px;color:var(--muted);margin-top:-6px}
+#qm-sheet label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin-bottom:-6px}
+#qm-text{width:100%;padding:10px;border:2px solid var(--border);border-radius:12px;font-size:16px;font-family:inherit;resize:vertical;color:var(--text)}
+#qm-text:focus{outline:none;border-color:var(--blue)}
+.qm-hint{font-size:11.5px;color:var(--muted);margin-top:-4px}
+#qm-sheet select,#qm-sheet input{width:100%;padding:8px;border:1px solid var(--border);border-radius:9px;font-size:15px;background:#F8FAFC;color:var(--text);min-width:0}
+.qm-row{display:grid;grid-template-columns:1fr 118px 30px;gap:6px;padding:8px 0;border-bottom:1px solid #F1F5F9}
+.qm-row select{grid-column:1 / 3;font-size:13px!important}
+.qm-row .qm-v{text-align:right;font-weight:700}
+.qm-row.bad .qm-v{border-color:var(--red);background:#FEF2F2}
+.qm-row.guess select{border-color:#F59E0B;background:#FFFBEB}
+.qm-x{border:none;background:none;color:var(--muted);font-size:15px;cursor:pointer;border-radius:6px}
+.qm-x:hover{background:#FEF2F2;color:var(--red)}
+.qm-tot{font-size:12.5px;color:var(--muted);text-align:right;padding-top:6px}
 /* Movimientos rápidos del mes */
 .mv-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #F1F5F9}
 .mv-row:last-child{border-bottom:none}
@@ -384,6 +406,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   <form id="qa-sheet" onsubmit="saveQuick();return false" autocomplete="off">
     <h3>Anotar gasto</h3>
     <div class="qa-sub" id="qa-sub"></div>
+    <button type="button" class="qa-multi-btn" onclick="openMulti()">📝 Escribir varios de una, como en WhatsApp</button>
     <div id="qa-freq-wrap" style="display:none;flex-direction:column;gap:6px">
       <label>Frecuentes · un toque y queda anotado</label>
       <div class="qa-freq" id="qa-freq"></div>
@@ -398,6 +421,30 @@ select.fs:focus{outline:none;border-color:var(--blue)}
     <div class="qa-acts">
       <button type="button" class="btn btn-g" onclick="closeQuick()">Cancelar</button>
       <button type="submit" class="btn btn-p">Anotar</button>
+    </div>
+  </form>
+</div>
+<div id="qm-ov" onclick="if(event.target===this)closeMulti()">
+  <form id="qm-sheet" onsubmit="saveMulti();return false" autocomplete="off">
+    <h3>Anotar varios gastos</h3>
+    <div class="qa-sub" id="qm-sub"></div>
+    <div id="qm-step1" style="display:flex;flex-direction:column;gap:10px">
+      <textarea id="qm-text" rows="5" placeholder="carne 25000, pañales 21.000&#10;taxi 15 mil&#10;droguería 32k" aria-label="Gastos en texto"></textarea>
+      <div class="qm-hint">Separa con comas o en líneas distintas. Sirve 25000, 25.000, 25 mil o 25k.</div>
+      <div class="qa-acts">
+        <button type="button" class="btn btn-g" onclick="closeMulti()">Cancelar</button>
+        <button type="button" class="btn btn-p" onclick="splitMulti()">Separar</button>
+      </div>
+    </div>
+    <div id="qm-step2" style="display:none;flex-direction:column;gap:10px">
+      <div id="qm-rows"></div>
+      <button type="button" class="qa-multi-btn" onclick="addMultiRow()">+ Agregar otro</button>
+      <label for="qm-month">Mes</label>
+      <select id="qm-month" onchange="updMultiSub()"></select>
+      <div class="qa-acts">
+        <button type="button" class="btn btn-g" onclick="backMulti()">✎ Texto</button>
+        <button type="submit" class="btn btn-p" id="qm-save">Anotar</button>
+      </div>
     </div>
   </form>
 </div>
@@ -550,6 +597,156 @@ function freqMovs(data,now,max,days){
     if(at>=e.last){e.last=at;e.v=+x.v;e.n=n;}
   });
   return Object.values(g).filter(e=>e.c>=2).sort((a,b)=>b.c-a.c||b.last-a.last).slice(0,max);
+}
+
+// ── VARIOS GASTOS DE UNA (texto tipo WhatsApp) ────────────────────────────
+// "carne 25000, pañales 21.000, taxi 15 mil" -> [{n:'Carne',v:25000},...]
+function normTxt(s){return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s+/g,' ').trim();}
+function catIdx(label){let k=0;for(const g of EG)for(const it of g.i){if(it.l===label)return k;k++;}return -1;}
+const MULT={k:1e3,mil:1e3,miles:1e3,luca:1e3,lucas:1e3,barra:1e3,barras:1e3,
+  millon:1e6,millones:1e6,palo:1e6,palos:1e6};
+// Número suelto, con o sin puntos/comas: 25000, 25.000, 25,000, 1.500.000, 1,5, 2.5
+function numTok(s){
+  s=String(s);
+  const parts=s.split(/[.,]/);
+  if(parts.length===1)return+s;
+  const last=parts[parts.length-1];
+  // todos los grupos después del primero de 3 cifras: separador de miles
+  if(parts.slice(1).every(p=>p.length===3)&&parts[0].length<=3)return+parts.join('');
+  // si no, el último separador es decimal
+  return+(parts.slice(0,-1).join('')+'.'+last);
+}
+// Montos dentro de un texto. Cada uno: {v,start,end,mult}
+const AMT_RE=/(?<![a-zÀ-ɏ\d/:])\$?\s?(\d+(?:[.,]\d+)*)(?:\s?(k|mil(?:es)?|lucas?|barras?|millones|millon|millón|palos?))?(?![a-zÀ-ɏ\d/:])/gi;
+function findAmts(seg){
+  const out=[];let mt;
+  AMT_RE.lastIndex=0;
+  while((mt=AMT_RE.exec(seg))){
+    const u=mt[2]?normTxt(mt[2]):'';
+    let v=numTok(mt[1]);
+    if(u)v*=MULT[u]||1;
+    out.push({v:Math.round(v),start:mt.index,end:mt.index+mt[0].length,mult:!!u});
+  }
+  return out;
+}
+// Quita palabras de relleno al inicio y al final de una descripción
+const FILL_START=/^(?:(?:y|e|mas|más|en|de|del|por|para|gaste|gasté|compre|compré|pague|pagué|pago|gasto|pesos|cop)(?:\s+|$)|[+\-:=$.,]\s*)+/i;
+const FILL_END=/(?:(?:^|\s+)(?:y|e|en|de|del|por|para|pesos|cop)|\s*[.:;,\-=+$])+$/i;
+function cleanDesc(s){
+  let t=String(s).replace(/\s+/g,' ').trim();
+  let prev;
+  do{prev=t;t=t.replace(FILL_START,'').replace(FILL_END,'').trim();}while(t!==prev);
+  return t?t.charAt(0).toUpperCase()+t.slice(1):'';
+}
+// Quita la cabecera que pone WhatsApp al copiar o compartir varios mensajes:
+// "[12/12, 7:55 p. m.] Ricardo: carne 25000"  ·  "12/12/26, 7:55 p. m. - Ricardo: carne 25000"
+function stripWa(line){
+  return line
+    .replace(/^\s*\[[^\]]{4,40}\]\s*[^:\n]{1,40}:\s*/,'')
+    .replace(/^\s*\d{1,2}\/\d{1,2}\/\d{2,4},?\s+\d{1,2}:\d{2}[^-\n]{0,15}-\s*[^:\n]{1,40}:\s*/,'');
+}
+function splitExpenses(text){
+  const items=[];
+  const lines=String(text||'').split(/\r?\n/).map(stripWa);
+  // trozos: líneas, ; y comas que no van entre cifras (25,000 / 1,5 no se cortan)
+  const segs=[];
+  lines.forEach(l=>l.split(/;|(?<!\d),|,(?!\d)|\s\+\s|•/).forEach(s=>{s=s.replace(/^\s*[-*]\s+/,'').trim();if(s)segs.push(s);}));
+  let pend=[],prevAmtFirst=false;
+  segs.forEach(seg=>{
+    let am=findAmts(seg);
+    // cifras chicas sin "mil": si hay otra más grande, son cantidades ("2 libras arroz 8000")
+    if(am.length>1&&am.some(a=>a.v>=100))am=am.filter(a=>a.v>=100||a.mult);
+    if(!am.length){
+      const n=cleanDesc(seg);if(!n)return;
+      // "25000 carne, pollo": sigue el gasto anterior
+      if(prevAmtFirst&&!pend.length&&items.length){const it=items[items.length-1];it.n=it.n?it.n+', '+n.toLowerCase():n;return;}
+      pend.push(n);return; // "carne, pollo 45000": se une con el que sigue
+    }
+    // un solo número menor de 100 sin "mil": se entiende en miles ("taxi 15")
+    if(am.length===1&&!am[0].mult&&am[0].v>0&&am[0].v<100)am[0].v*=1000;
+    const pieces=[];let p=0;
+    am.forEach(a=>{pieces.push(seg.slice(p,a.start));p=a.end;});
+    const tail=seg.slice(p);
+    const first=cleanDesc(pieces[0]);
+    const out=[];
+    if(!first){
+      // el monto va primero: "25000 carne, 21000 pañales" / "gasté 25000 en carne"
+      am.forEach((a,k)=>out.push({n:cleanDesc(k+1<am.length?pieces[k+1]:tail),v:a.v}));
+      prevAmtFirst=true;
+    }else{
+      am.forEach((a,k)=>{
+        let n=cleanDesc(pieces[k]);
+        if(k===am.length-1){const t=cleanDesc(tail);if(t)n=n?n+' '+t.charAt(0).toLowerCase()+t.slice(1):t;}
+        out.push({n,v:a.v});
+      });
+      prevAmtFirst=false;
+    }
+    if(pend.length){
+      const pre=pend.join(', ');pend=[];
+      out[0].n=out[0].n?pre+', '+out[0].n.charAt(0).toLowerCase()+out[0].n.slice(1):pre;
+    }
+    items.push(...out);
+  });
+  pend.forEach(n=>items.push({n,v:0}));
+  return items.filter(x=>x.n||x.v);
+}
+// Palabras clave -> categoría. Se compara sin tildes y por inicio de palabra.
+const CAT_KW=[
+  ['Alimentos en horas laborables',['almuerzo','corrientazo','desayuno','onces','tinto','merienda']],
+  ['Restaurantes',['restaurante','domicilio','rappi','ifood','pizza','hamburguesa','perro caliente','comida rapida','helado','cena','asadero','frisby','kfc','mcdonald','crepes','sushi']],
+  ['Alimentos hogar',['mercado','carne','pollo','pescado','cerdo','res','arroz','leche','huevo','pan','fruta','verdura','queso','papa','aceite','azucar','cafe','granos','frijol','lenteja','pasta','atun','salchicha','jamon','yogur','avena','cereal','mecato','galleta','gaseosa','jugo','tomate','cebolla','platano','fruver','plaza','tienda','d1','ara','exito','olimpica','jumbo','carulla','makro','isimo','surtimax','colsubsidio','justo y bueno','carniceria','panaderia','abarrotes','viveres','compras']],
+  ['Transporte público y taxis',['taxi','uber','didi','cabify','indriver','indrive','picap','bus','buseta','transmilenio','tm','sitp','pasaje','tullave','metro','colectivo']],
+  ['Auto (gasolina, mantenimiento, seguro)',['gasolina','tanqueo','tanqueada','acpm','parqueadero','parqueo','peaje','soat','tecnomecanica','mecanico','llanta','lavado carro','lavada carro','moto']],
+  ['Higiene personal',['panal','pañal','papel higienico','jabon','shampoo','champu','crema dental','pasta dental','cepillo de dientes','desodorante','toalla higienica','toallas higienicas','toallitas','panitos','pañitos','crema','talco','afeitar','cuchilla','protector']],
+  ['Mantenimiento del hogar',['detergente','suavizante','cloro','limpido','varsol','jabon loza','lavaloza','escoba','trapero','bombillo','ferreteria','plomero','arreglo','reparacion','aseo']],
+  ['Ropa y calzado',['ropa','zapato','tenis','camisa','camiseta','pantalon','jean','vestido','media','chaqueta','buzo','pijama','sandalia','bota']],
+  ['Cuidado personal (salón, gimnasio)',['peluqueria','corte de pelo','motilada','barberia','salon','manicure','pedicure','unas','uñas','gimnasio','gym','spa','depilacion']],
+  ['Plan médico y medicamentos',['drogueria','farmacia','medicamento','medicina','remedio','pastilla','acetaminofen','ibuprofeno','jarabe','cita medica','eps','copago','consulta','odontologo','dentista','laboratorio','examen','vacuna','pediatra','medico','cruz verde','farmatodo','la rebaja']],
+  ['Mensualidad escolar y pensiones',['pension','colegio','jardin','matricula','mensualidad']],
+  ['Otros gastos educativos',['utiles','cuaderno','libro','fotocopia','impresion','curso','papeleria','uniforme']],
+  ['Cable / Streaming',['netflix','spotify','disney','hbo','max','prime video','amazon prime','youtube premium','streaming','directv','paramount','crunchyroll','apple tv']],
+  ['Entretenimiento (cine, paseos, etc.)',['cine','paseo','parque','piscina','concierto','boleta','juguete','cerveza','trago','fiesta','bolos','teatro','salida']],
+  ['Internet',['internet','wifi']],
+  ['Energía eléctrica',['luz','energia','enel','codensa']],
+  ['Agua / Administración',['administracion','acueducto','recibo agua','recibo del agua']],
+  ['Alquiler de vivienda',['arriendo','alquiler']],
+  ['Gastos bancarios',['cuota de manejo','comision','4x1000','4 x mil','gmf','banco']],
+  ['Inversión / Ahorro programado',['ahorro','inversion','cdt']],
+  ['Otros gastos',['regalo','mascota','perro','gato','veterinario','concentrado','donacion','propina']],
+].map(([l,ws])=>[catIdx(l),ws.map(normTxt)]).filter(([i])=>i>=0);
+function kwCat(nn){
+  const words=nn.split(/[^a-z0-9ñ]+/).filter(Boolean);
+  let best=-1,bestLen=0;
+  CAT_KW.forEach(([i,ws])=>ws.forEach(w=>{
+    let hit;
+    if(w.includes(' '))hit=(' '+nn+' ').includes(' '+w+' ')||(' '+nn).includes(' '+w);
+    else hit=words.some(x=>x===w||(w.length>=4&&x.startsWith(w))||(x.length>=4&&w.startsWith(x)&&x.length>=w.length-2));
+    if(hit&&w.length>bestLen){best=i;bestLen=w.length;}
+  }));
+  return best;
+}
+// Lo que ya han anotado: nota (sin tildes) -> categoría más usada
+function noteHistory(data){
+  const cnt={};
+  const take=ms=>{if(ms&&typeof ms==='object')for(let m=0;m<12;m++){const mo=ms[m];if(mo&&Array.isArray(mo.mov))mo.mov.forEach(x=>{
+    if(!x||x.t!=='gas'||!x.n)return;const i=+x.i;if(!(i>=0&&i<EC))return;
+    const k=normTxt(x.n);(cnt[k]||(cnt[k]={}))[i]=(cnt[k][i]||0)+1;});}};
+  if(data){take(data.months);if(data.years&&typeof data.years==='object')Object.values(data.years).forEach(y=>y&&take(y.months));}
+  const h={};
+  Object.entries(cnt).forEach(([k,c])=>{h[k]=+Object.entries(c).sort((a,b)=>b[1]-a[1])[0][0];});
+  return h;
+}
+// Devuelve {i, sure}: sure=false cuando no hubo pista y se puso "Otros gastos"
+function guessCat(n,hist){
+  const nn=normTxt(n);
+  if(nn&&hist&&hist[nn]!==undefined)return{i:hist[nn],sure:true};
+  const k=kwCat(nn);
+  if(k>=0)return{i:k,sure:true};
+  if(hist){
+    const ws=nn.split(' ').filter(w=>w.length>=3);
+    for(const [hk,hi] of Object.entries(hist)){if(hk.split(' ').some(w=>ws.includes(w)))return{i:hi,sure:true};}
+  }
+  return{i:catIdx('Otros gastos'),sure:false};
 }
 
 // ── GASTOS FIJOS ──────────────────────────────────────────────────────────
@@ -1409,6 +1606,83 @@ function saveMovNow(i,v,n){
   const y=QY;
   commitMov(data=>addMov(data,y,m,mov),`✓ ${fCOP(v)} en ${catLabel('gas',i)}`);
 }
+// ── VARIOS GASTOS DE UNA (pantalla) ───────────────────────────────────────
+let QM=[]; // filas de la vista previa: {n,v,i,sure}
+function defMonth(){
+  const nowY=new Date().getFullYear();
+  if(+D.year===nowY)return new Date().getMonth();
+  if(V.startsWith('month-'))return+V.split('-')[1];
+  return 0;
+}
+function openMulti(text){
+  const qa=document.getElementById('qa-ov');
+  // si se abre desde la hoja de un gasto, se queda en el mes que estaba elegido
+  const m=qa.classList.contains('open')?+document.getElementById('qa-month').value:defMonth();
+  qa.classList.remove('open');
+  QY=+D.year;
+  document.getElementById('qm-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===m?'selected':''}>${n} ${QY}</option>`).join('');
+  updMultiSub();
+  document.getElementById('qm-ov').classList.add('open');
+  const ta=document.getElementById('qm-text');
+  if(typeof text==='string'&&text.trim()){ta.value=text;splitMulti();}
+  else{ta.value='';showMultiStep(1);setTimeout(()=>ta.focus(),50);}
+}
+function closeMulti(){document.getElementById('qm-ov').classList.remove('open');}
+function showMultiStep(k){
+  document.getElementById('qm-step1').style.display=k===1?'flex':'none';
+  document.getElementById('qm-step2').style.display=k===2?'flex':'none';
+}
+function updMultiSub(){
+  const m=+document.getElementById('qm-month').value;
+  document.getElementById('qm-sub').textContent=`Se suman a ${MN[m]} ${QY}`;
+}
+function splitMulti(){
+  const items=splitExpenses(document.getElementById('qm-text').value);
+  if(!items.length){toast('No encontré gastos en el texto');showMultiStep(1);return;}
+  const hist=noteHistory(D);
+  QM=items.map(x=>{const g=guessCat(x.n,hist);return{n:x.n,v:x.v,i:g.i,sure:g.sure};});
+  renderMulti();showMultiStep(2);
+}
+function backMulti(){showMultiStep(1);document.getElementById('qm-text').focus();}
+function addMultiRow(){QM.push({n:'',v:0,i:catIdx('Otros gastos'),sure:false});renderMulti();
+  const r=document.querySelectorAll('#qm-rows .qm-row');r[r.length-1].querySelector('.qm-n').focus();}
+function catOpts(sel){return EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.map((it,ii)=>{const k=GSI[gi]+ii;return`<option value="${k}" ${k===sel?'selected':''}>${it.l}</option>`;}).join('')}</optgroup>`).join('');}
+function renderMulti(){
+  document.getElementById('qm-rows').innerHTML=QM.map((r,k)=>`<div class="qm-row${r.v>0?'':' bad'}${r.sure?'':' guess'}" data-k="${k}">
+    <input class="qm-n" maxlength="80" value="${esc(r.n)}" placeholder="Qué fue" oninput="QM[${k}].n=this.value" aria-label="Descripción">
+    <input class="qm-v" inputmode="numeric" value="${r.v?'$ '+r.v.toLocaleString('es-CO'):''}" placeholder="$ 0" oninput="fmtAmt(this);QM[${k}].v=parseAmt(this.value);this.parentNode.classList.toggle('bad',!QM[${k}].v);updMultiTot()" aria-label="Monto">
+    <button type="button" class="qm-x" onclick="QM.splice(${k},1);renderMulti()" aria-label="Quitar" title="Quitar">✕</button>
+    <select onchange="QM[${k}].i=+this.value;QM[${k}].sure=true;this.parentNode.classList.remove('guess')" aria-label="Categoría">${catOpts(r.i)}</select>
+  </div>`).join('')+'<div class="qm-tot" id="qm-tot"></div>';
+  updMultiTot();
+}
+function updMultiTot(){
+  const ok=QM.filter(r=>r.v>0);
+  const tot=ok.reduce((s,r)=>s+r.v,0);
+  const t=document.getElementById('qm-tot');
+  if(t)t.textContent=QM.length?`${ok.length} de ${QM.length} con monto · total ${fCOP(tot)}`:'';
+  document.getElementById('qm-save').textContent=ok.length>1?`Anotar ${ok.length} gastos`:'Anotar';
+}
+function saveMulti(){
+  if(!QM.length){toast('No hay gastos para anotar');return;}
+  const k=QM.findIndex(r=>!(r.v>0));
+  if(k>=0){
+    toast(`Falta el monto de ${QM[k].n||'una fila'}`);
+    const r=document.querySelectorAll('#qm-rows .qm-row')[k];if(r)r.querySelector('.qm-v').focus();
+    return;
+  }
+  const m=+document.getElementById('qm-month').value;
+  const y=QY,by=whoAmI(),at=new Date().toISOString();
+  const movs=QM.map(r=>({id:newId(),t:'gas',i:r.i,v:r.v,n:String(r.n||'').trim().slice(0,80),by,at}));
+  let rc=recentCats();
+  movs.slice().reverse().forEach(x=>{rc=[x.i,...rc.filter(c=>c!==x.i)];});
+  localStorage.setItem('pf_recent_cats',JSON.stringify(rc.slice(0,4)));
+  closeMulti();
+  const tot=movs.reduce((s,x)=>s+x.v,0);
+  commitMov(data=>{let ch=false;movs.forEach(x=>{if(addMov(data,y,m,x))ch=true;});return ch;},
+    `✓ ${movs.length} ${movs.length===1?'gasto':'gastos'} · ${fCOP(tot)}`);
+  QM=[];
+}
 function delMov(m,id){
   if(!confirm('¿Quitar este gasto rápido? Se resta del mes.'))return;
   const y=+D.year;
@@ -1684,9 +1958,14 @@ function printView(title){
 // ── INIT ───────────────────────────────────────────────────────────────────
 loadD();renderSB();renderC();initTheme();
 // Acceso directo "Gasto rápido" del ícono (manifest.json): abre ?gasto=1
-if(new URLSearchParams(location.search).has('gasto')){
-  history.replaceState(null,'',location.pathname+location.hash);
-  openQuick();
+// Compartir desde WhatsApp u otra app (share_target en manifest.json): llega ?text=...
+{
+  const q=new URLSearchParams(location.search);
+  const sh=[q.get('title'),q.get('text'),q.get('url')].filter(x=>x&&x.trim());
+  const shared=sh.filter((x,k)=>sh.indexOf(x)===k).join('\n');
+  if(q.has('gasto')||q.has('text')||q.has('title')||q.has('url'))history.replaceState(null,'',location.pathname+location.hash);
+  if(shared)openMulti(shared);
+  else if(q.has('gasto'))openQuick();
 }
 
 // Register Service Worker
