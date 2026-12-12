@@ -220,6 +220,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 .fc-a{display:flex;gap:6px;justify-content:flex-end;margin-top:8px}
 .nu-card{border-color:#E9D5FF;background:#FAF5FF}
 .nu-card .fc-row{border-bottom-color:#E9D5FF}
+.nu-det summary{cursor:pointer;font-size:12px;color:#820AD1;padding:4px 0}
 @media(max-width:640px){.fc-f{grid-template-columns:1fr}.fc-when{grid-column:auto}}
 
 /* GASTO RÁPIDO */
@@ -2100,7 +2101,7 @@ function descartarFact(id){
 // las salidas de la Cuenta Nu de un mes. Aquí se comparan con lo anotado y solo
 // queda por confirmar lo que no está. nuRubros:{comercio:casilla} recuerda el
 // rubro que él escogió para cada comercio.
-let EXT={},NURUB={};
+let EXT={},NURUB={},budgetListo=false,factListo=false;
 const NU_PROV=/sanitas|coomeva|vanti|enel|codensa|claro|tigo|acueducto|etb|movistar/i;
 function vecinoMes(y,m,d){m+=d;if(m<0){m=11;y--;}if(m>11){m=0;y++;}return{y,m};}
 // Solo lectura: no crea años que no existen
@@ -2162,7 +2163,8 @@ function nuRubro(x){
   const s=catIdx(x.r);return s>=0?s:catIdx('Otros gastos');
 }
 function cuadreH(){
-  return cuadreList().map(({k,e,falta})=>{
+  const lista=cuadreList();
+  return lista.map(({k,e,falta},pos)=>{
     const y=+e.y,m=+e.m;
     const rows=falta.map(idx=>{
       const x=e.movs[idx];
@@ -2181,7 +2183,7 @@ function cuadreH(){
     return`<div class="card fc-card nu-card" data-k="${esc(k)}"><div class="ct"><span class="dot" style="background:#820AD1"></span>Cuadre con tu Cuenta Nu · ${MN[m]}${y!==+D.year?' '+y:''}
       <span style="margin-left:auto;font-size:11px">${falta.length}</span></div>
       <div style="font-size:12px;color:var(--muted);margin:-2px 0 6px">Salió de tu cuenta y no está anotado en ${MN[m]}. Lo demás del extracto ya cuadra.</div>
-      ${rows}
+      ${pos===lista.length-1?rows:`<details class="nu-det"><summary>Ver uno por uno</summary>${rows}</details>`}
       ${falta.length>1?`<div class="fc-a"><button class="btn btn-p" onclick="anotarNu('${esc(k)}',[${falta.join(',')}])">✓ Anotar los ${falta.length}</button></div>`:''}</div>`;
   }).join('');
 }
@@ -2212,6 +2214,50 @@ function anotarNu(k,idxs){
   const tot=list.reduce((s,z)=>s+z.mov.v,0);
   addMovs(list.map(({y,m,mov})=>({y,m,mov})),list.length===1?`✓ ${list[0].mov.n}: ${fCOP(tot)} en ${MN[m]}`:`✓ ${list.length} gastos de Nu · ${fCOP(tot)} en ${MN[m]}`);
 }
+// ── Meses sin nada anotado a mano: lo del extracto entra solo ─────────────
+// Un mes está "limpio" si no tiene gastos anotados uno por uno (fuera de facturas
+// y de Nu) y cada rubro vale 0, su gasto fijo o lo que suman sus gastos anotados.
+// Si él escribió un total a mano en algún rubro, el mes va a la tarjeta de cuadre
+// para no contar doble. Cada extracto se decide una sola vez (extractos.<k>.modo).
+function fijosDe(data,y){
+  if(+data.year===+y)return data.fixed||null;
+  const yy=data.years&&data.years[String(y)];return yy&&yy.fixed||null;
+}
+function mesLimpioNu(data,y,m){
+  const mo=mesDe(data,y,m);if(!mo)return true;
+  const movs=(mo.mov||[]).filter(x=>x&&x.t==='gas');
+  if(movs.some(x=>!/^(fac|nu)/.test(String(x.id))))return false;
+  const gas=Array.isArray(mo.gas)?mo.gas.slice():[];
+  movs.forEach(x=>{if(gas[x.i]!==undefined)gas[x.i]=(+gas[x.i]||0)-(+x.v||0)+(+x.r||0);});
+  const fx=fijosDe(data,y),fg=fx&&Array.isArray(fx.gas)?fx.gas:[];
+  return gas.every((g,i)=>Math.abs(+g||0)<1||(+fg[i]>0&&Math.round(+g)===Math.round(+fg[i])));
+}
+let nuAutoCorriendo=false;
+function autoNu(){
+  if(nuAutoCorriendo||!D||!fsAuth.currentUser||!budgetListo||!factListo)return;
+  const ks=Object.keys(EXT).filter(k=>/^x[a-z0-9]+$/i.test(k)&&EXT[k]&&Array.isArray(EXT[k].movs)&&!EXT[k].modo)
+    .sort((a,b)=>(+EXT[a].y*12+ +EXT[a].m)-(+EXT[b].y*12+ +EXT[b].m));
+  if(!ks.length)return;
+  nuAutoCorriendo=true;
+  try{
+    const by=whoAmI(),todo=[];let meses=0;
+    ks.forEach(k=>{
+      const e=EXT[k],y=+e.y,m=+e.m;
+      if(!mesLimpioNu(D,y,m)){e.modo='cuadre';FACT_DOC.update({[`extractos.${k}.modo`]:'cuadre'}).catch(err=>console.error(err));return;}
+      const falta=cuadreNu(D,e,FACT),list=[];
+      falta.forEach(idx=>{
+        const x=e.movs[idx],v=Math.round(+x.v||0);if(!(v>0))return;
+        const at=/^\d{4}-\d{2}-\d{2}$/.test(x.f||'')?new Date(x.f+'T12:00:00').toISOString():new Date().toISOString();
+        list.push({y,m,mov:{id:('nu'+k.slice(1)+'x'+idx).toLowerCase(),t:'gas',i:nuRubro(x),v,n:String(x.d||'Nu').slice(0,80),by,at},idx});
+      });
+      e.modo='auto';
+      marcarNu(k,list.map(z=>z.idx),'auto',{[`extractos.${k}.modo`]:'auto'});
+      if(list.length){meses++;list.forEach(z=>todo.push({y:z.y,m:z.m,mov:z.mov}));}
+    });
+    if(todo.length)addMovs(todo,`✓ ${todo.length} gastos de tu Cuenta Nu anotados solos en ${meses} ${meses===1?'mes':'meses'}`);
+  }finally{nuAutoCorriendo=false;}
+}
+
 function noGastoNu(k,idx){
   const e=EXT[k],x=e&&e.movs[idx];if(!x)return;
   marcarNu(k,[idx],'no');
@@ -2371,14 +2417,14 @@ fsAuth.onAuthStateChanged(user=>{
   updSessWarn();
   if(unsubBudget){unsubBudget();unsubBudget=null;}
   if(unsubFact){unsubFact();unsubFact=null;}
-  FACT={};EXT={};NURUB={};FACT_ERR='';
+  FACT={};EXT={};NURUB={};FACT_ERR='';budgetListo=false;factListo=false;
   if(user){
     unsubFact=FACT_DOC.onSnapshot(s=>{
       const fd=s.exists?s.data()||{}:{};
       FACT=fd.items&&typeof fd.items==='object'?fd.items:{};
       EXT=fd.extractos&&typeof fd.extractos==='object'?fd.extractos:{};
       NURUB=fd.nuRubros&&typeof fd.nuRubros==='object'?fd.nuRubros:{};
-      FACT_ERR='';factChanged();
+      FACT_ERR='';factListo=true;factChanged();autoNu();
     },err=>{FACT={};EXT={};NURUB={};FACT_ERR=err&&err.code||'error';console.error('Facturas:',err);factChanged();});
     try{const w=(user.displayName||'').split(' ')[0]||(user.email||'').split('@')[0];if(w)localStorage.setItem('pf_who',w);}catch(e){}
     setDriveStatus('syncing');
@@ -2396,6 +2442,7 @@ fsAuth.onAuthStateChanged(user=>{
         renderSB();renderC();
         if(!firstSnapshot)toast('☁️ Actualizado');
         if(pend.length)flushPend();
+        budgetListo=true;autoNu();
       }else if(firstSnapshot){
         // Primera conexión y el documento no existe: sembrar con lo que ya hay en este dispositivo
         BUDGET_DOC.set(D).catch(e=>console.error(e));

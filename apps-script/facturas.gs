@@ -1045,11 +1045,22 @@ function Utilities_iso_(d) { return d && typeof d.getTime === 'function' && !isN
 /** Lee el último extracto de Nu y muestra lo que sacaría, sin guardar nada. */
 function probarExtractoNu() { cuadreNu_(true); }
 
-function cuadreNu_(soloMirar) {
-  const q = CONFIG.NU_EXTRACTO + ' newer_than:' + (soloMirar ? 70 : CONFIG.DIAS) + 'd';
-  const res = Gmail.Users.Messages.list('me', { q: q, maxResults: soloMirar ? 1 : 3 });
+/**
+ * UNA SOLA VEZ: trae a la app todos los extractos de la Cuenta Nu que haya en tu correo
+ * (los meses pasados). En los meses donde no anotaste nada a mano, la app los anota sola;
+ * en los demás salen en la tarjeta de cuadre. Los que ya estén en la app no se repiten.
+ */
+function cargarExtractosNu() {
+  const n = cuadreNu_(false, true);
+  Logger.log('Listo: %s extractos nuevos guardados. Abre la app para verlos.', String(n || 0));
+}
+
+function cuadreNu_(soloMirar, todos) {
+  const q = CONFIG.NU_EXTRACTO + (todos ? '' : ' newer_than:' + (soloMirar ? 70 : CONFIG.DIAS) + 'd');
+  const res = Gmail.Users.Messages.list('me', { q: q, maxResults: todos ? 60 : soloMirar ? 1 : 3 });
   const msgs = (res && res.messages) || [];
-  if (!msgs.length) { if (soloMirar) Logger.log('No encontré extractos de la Cuenta Nu recientes.'); return; }
+  if (!msgs.length) { if (soloMirar || todos) Logger.log('No encontré extractos de la Cuenta Nu.'); return 0; }
+  let guardados = 0;
   const ya = soloMirar ? {} : leerExtractos_();
   msgs.forEach(m => {
     const key = 'x' + m.id;
@@ -1098,9 +1109,11 @@ function cuadreNu_(soloMirar) {
       return;
     }
     guardarExtracto_(key, ext);
+    guardados++;
     Logger.log('Extracto de Nu de %s: %s salidas por $%s, listas para cuadrar en la app%s.', nombreMes, ext.movs.length, suma,
       r.cuadra === false ? ' (OJO: no cuadra con el total del extracto, corre probarExtractoNu)' : '');
   });
+  return guardados;
 }
 
 function pdfDe_(p) {
