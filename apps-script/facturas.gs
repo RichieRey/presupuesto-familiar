@@ -9,9 +9,12 @@
  * De dónde saca el valor:
  *  1. Del XML de la factura electrónica (DIAN) que viene en el .zip adjunto
  *     (Claro, Acueducto y la mayoría de empresas en Colombia lo mandan).
- *  2. Si no hay XML, del texto del correo ("Valor a pagar", "Monto a pagar"...).
- *  3. Si no lo encuentra (ej. Vanti, que lo trae solo en el PDF), la factura
- *     queda con el nombre y sin monto para que lo escribas al confirmar.
+ *  2. Si no hay XML, del código de barras de pago (el número que va debajo de
+ *     las barras, "(3900)…") o del texto del correo ("Valor a pagar"...).
+ *  3. Si el correo no lo trae, del PDF adjunto (ej. Vanti): el script lee el
+ *     texto del PDF ahí mismo, sin guardarlo en ningún lado.
+ *  4. Si nada de eso funciona, la factura queda con el nombre y sin monto
+ *     para que lo escribas al confirmar.
  *
  * Permisos: solo lectura de Gmail + escribir en tu Firestore. No borra, no
  * marca ni mueve correos.
@@ -92,23 +95,38 @@ function buscarNuevas_() {
 function leerCorreo_(msg) {
   const headers = (msg.payload && msg.payload.headers) || [];
   const h = n => { const x = headers.find(z => z.name.toLowerCase() === n); return x ? x.value : ''; };
-  const textos = [], xmls = [];
-  recorrerPartes_(msg.payload, msg.id, textos, xmls);
-  return armarItem({
+  const textos = [], xmls = [], pdfs = [];
+  recorrerPartes_(msg.payload, msg.id, textos, xmls, pdfs);
+  const c = {
     id: msg.id,
     from: h('from'),
     fecha: new Date(+msg.internalDate),
     texto: textos.join('\n'),
     xmls: xmls,
-  });
+    pdf: '',
+  };
+  let it = armarItem(c);
+  // El PDF solo se abre si con el XML y el correo no salió el monto o la fecha.
+  if ((!it.src || !it.due) && pdfs.length) {
+    c.pdf = pdfs.map(id => {
+      try {
+        const a = Gmail.Users.Messages.Attachments.get('me', msg.id, id);
+        return textoPdf(bytes_(a.data));
+      } catch (e) { Logger.log('No pude leer el PDF de %s: %s', msg.id, e); return ''; }
+    }).join('\n');
+    it = armarItem(c);
+  }
+  return it;
 }
 
-function recorrerPartes_(p, msgId, textos, xmls) {
+function recorrerPartes_(p, msgId, textos, xmls, pdfs) {
   if (!p) return;
   const nombre = (p.filename || '').toLowerCase();
   const mime = (p.mimeType || '').toLowerCase();
   if (nombre && p.body && p.body.attachmentId) {
-    if (/\.zip$/.test(nombre) || /\.xml$/.test(nombre)) {
+    if ((/\.pdf$/.test(nombre) || mime === 'application/pdf') && (p.body.size || 0) < 15e6) {
+      if (pdfs) pdfs.push(p.body.attachmentId);
+    } else if (/\.zip$/.test(nombre) || /\.xml$/.test(nombre)) {
       const a = Gmail.Users.Messages.Attachments.get('me', msgId, p.body.attachmentId);
       const blob = Utilities.newBlob(bytes_(a.data), 'application/octet-stream', nombre);
       if (/\.zip$/.test(nombre)) {
@@ -125,7 +143,7 @@ function recorrerPartes_(p, msgId, textos, xmls) {
     const s = Utilities.newBlob(bytes_(p.body.data)).getDataAsString('UTF-8');
     textos.push(mime === 'text/html' ? quitarHtml(s) : s);
   }
-  (p.parts || []).forEach(q => recorrerPartes_(q, msgId, textos, xmls));
+  (p.parts || []).forEach(q => recorrerPartes_(q, msgId, textos, xmls, pdfs));
 }
 
 // El servicio de Gmail a veces entrega el contenido ya decodificado (bytes) y a veces en base64.
@@ -273,14 +291,20 @@ function proveedorDe(from) {
 /** Arma lo que se guarda en la app. Sin números de cuenta ni datos personales. */
 function armarItem(c) {
   const p = proveedorDe(c.from);
+  const pdf = c.pdf || '';
   let v = null, due = '', src = '';
   (c.xmls || []).some(x => {
     const r = datosXml(x);
     if (r.v !== null) { v = r.v; due = r.due; src = 'xml'; return true; }
     return false;
   });
+  if (v === null) {
+    const b = codigoPago(c.texto) || codigoPago(pdf);
+    if (b) { v = b.v; src = 'codigo'; if (!due) due = b.due; }
+  }
   if (v === null) { const t = montoTexto(c.texto); if (t !== null) { v = t; src = 'texto'; } }
-  if (!due) due = fechaTexto(c.texto);
+  if (v === null) { const t = montoTexto(pdf); if (t !== null) { v = t; src = 'pdf'; } }
+  if (!due) due = fechaTexto(c.texto) || fechaTexto(pdf) || primeraFechaDespues(pdf, c.fecha);
   const ref = due ? new Date(due + 'T12:00:00') : c.fecha;
   const correo = (/<([^>]+)>/.exec(c.from || '') || [null, c.from || ''])[1].trim().toLowerCase();
   return {
@@ -298,6 +322,183 @@ function armarItem(c) {
     at: Utilities_iso_(new Date()),
   };
 }
+
+/**
+ * Código de barras de pago de servicios públicos (estándar GS1 que usan las
+ * empresas en Colombia). Debajo de las barras va algo como
+ * "(415)7700000000000(8020)12345678(3900)00000000050000(96)20261215":
+ * (390n) es el valor a pagar con n decimales y (96) la fecha límite, si viene.
+ */
+function codigoPago(t) {
+  const m = /\(415\)\s*\d{13}[\s\S]{0,80}?\(390(\d)\)\s*(\d{1,15})(?:\s*\(96\)\s*(\d{8}))?/.exec(String(t || ''));
+  if (!m) return null;
+  const v = Math.round(parseInt(m[2], 10) / Math.pow(10, +m[1]));
+  const f = m[3] ? iso_(m[3].slice(0, 4), m[3].slice(4, 6), m[3].slice(6, 8)) : '';
+  return { v: v, due: f };
+}
+
+/** La primera fecha del texto que cae entre el día que llegó el correo y 60 días después. */
+function primeraFechaDespues(t, desde) {
+  t = String(t || '');
+  if (!t || !desde || typeof desde.getTime !== 'function' || isNaN(desde.getTime())) return '';
+  const ini = Utilities_iso_(desde).slice(0, 10);
+  const fin = Utilities_iso_(new Date(desde.getTime() + 60 * 864e5)).slice(0, 10);
+  const re = /\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:de\s+)?[a-z]{3}[a-z]*\.?\s+(?:de\s+)?\d{4}/gi;
+  let m, mejor = '';
+  while ((m = re.exec(t))) {
+    const f = unaFecha_(m[0]);
+    if (f && f >= ini && f <= fin && (!mejor || f < mejor)) mejor = f;
+  }
+  return mejor;
+}
+
+// ── LEER EL TEXTO DE UN PDF ─────────────────────────────────────────────────
+// Apps Script no trae cómo abrir PDFs, así que esto saca el texto a mano:
+// descomprime las partes de texto del PDF (formato "Flate") y junta lo que va
+// entre paréntesis. Sirve para PDFs con texto (los que genera la empresa), no
+// para PDFs escaneados.
+
+/** Texto de un PDF (bytes con o sin signo). '' si no se puede. */
+function textoPdf(bytes) {
+  const u = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) u[i] = bytes[i] & 255;
+  let s = '';
+  for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
+  if (s.slice(0, 5) !== '%PDF-') return '';
+  const partes = [];
+  const re = /stream\r?\n/g;
+  let m, total = 0;
+  while ((m = re.exec(s))) {
+    if (s.slice(m.index - 3, m.index) === 'end') continue;
+    const dic = s.slice(Math.max(0, s.lastIndexOf('obj', m.index)), m.index);
+    if (dic.indexOf('/FlateDecode') < 0) continue;
+    if (/\/Subtype|\/Length[123]|\/DecodeParms|\/Type\s*\/(XObject|ObjStm|XRef|Metadata|EmbeddedFile|Font)/.test(dic)) continue;
+    const fin = s.indexOf('endstream', m.index + m[0].length);
+    if (fin < 0) break;
+    try {
+      const datos = inflar_(u, m.index + m[0].length + 2, fin); // +2: cabecera zlib
+      total += datos.length;
+      if (total > 5e6) break;
+      let c = '';
+      for (let i = 0; i < datos.length; i += 8192) c += String.fromCharCode.apply(null, datos.slice(i, i + 8192));
+      // Solo lo que está entre BT y ET (bloques de texto); las imágenes pegadas (BI…EI) se quitan antes.
+      c = c.replace(/\bBI\b[\s\S]*?\bID\s[\s\S]*?\sEI\b/g, ' ');
+      const bt = /\bBT\b([\s\S]*?)\bET\b/g;
+      let b;
+      while ((b = bt.exec(c))) partes.push(literalesPdf(b[1]));
+    } catch (e) { /* esa parte no se pudo, se sigue con las demás */ }
+    re.lastIndex = fin + 9;
+  }
+  return partes.join('\n');
+}
+
+/** Junta los textos (...) de una parte del PDF, una línea por texto. */
+function literalesPdf(c) {
+  const out = [];
+  let i = 0;
+  while ((i = c.indexOf('(', i)) >= 0) {
+    let n = 1, j = i + 1, t = '';
+    while (j < c.length && n > 0) {
+      const ch = c[j];
+      if (ch === '\\') {
+        const x = c[j + 1];
+        if (/[0-7]/.test(x)) { const o = /^[0-7]{1,3}/.exec(c.slice(j + 1))[0]; t += String.fromCharCode(parseInt(o, 8)); j += 1 + o.length; continue; }
+        const esc = { n: '\n', r: '', t: ' ', b: '', f: '', '\n': '', '\r': '' };
+        t += x in esc ? esc[x] : x;
+        j += 2; continue;
+      }
+      if (ch === '(') n++;
+      else if (ch === ')' && --n === 0) break;
+      t += ch; j++;
+    }
+    out.push(t);
+    i = j + 1;
+  }
+  return out.join('\n');
+}
+
+/** Descomprime datos "deflate" (RFC 1951) de src[ini..fin). Devuelve un arreglo de bytes. */
+function inflar_(src, ini, fin) {
+  let pos = ini, buf = 0, cnt = 0;
+  const out = [];
+  const bits = n => {
+    while (cnt < n) { if (pos >= fin) throw new Error('fin de datos'); buf |= src[pos++] << cnt; cnt += 8; }
+    const v = buf & ((1 << n) - 1); buf >>>= n; cnt -= n; return v;
+  };
+  const tabla = largos => {
+    const count = new Array(16).fill(0), offs = new Array(16).fill(0);
+    largos.forEach(l => { count[l]++; });
+    count[0] = 0;
+    for (let i = 1; i < 15; i++) offs[i + 1] = offs[i] + count[i];
+    const symbol = [];
+    largos.forEach((l, sym) => { if (l) symbol[offs[l]++] = sym; });
+    return { count: count, symbol: symbol };
+  };
+  const leer = h => {
+    let code = 0, first = 0, index = 0;
+    for (let len = 1; len < 16; len++) {
+      code |= bits(1);
+      const c = h.count[len];
+      if (code - c < first) return h.symbol[index + (code - first)];
+      index += c; first += c; first <<= 1; code <<= 1;
+    }
+    throw new Error('código inválido');
+  };
+  const LB = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+  const LE = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+  const DB = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+  const DE = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+  const bloque = (lc, dc) => {
+    for (;;) {
+      let sym = leer(lc);
+      if (sym < 256) { out.push(sym); continue; }
+      if (sym === 256) return;
+      sym -= 257;
+      if (sym >= 29) throw new Error('largo inválido');
+      const len = LB[sym] + bits(LE[sym]);
+      const d = leer(dc);
+      if (d >= 30) throw new Error('distancia inválida');
+      const dist = DB[d] + bits(DE[d]);
+      if (dist > out.length) throw new Error('distancia muy lejos');
+      for (let k = 0; k < len; k++) out.push(out[out.length - dist]);
+    }
+  };
+  let fijoL = null, fijoD = null, ultimo;
+  do {
+    ultimo = bits(1);
+    const tipo = bits(2);
+    if (tipo === 0) {
+      buf = 0; cnt = 0;
+      if (pos + 4 > fin) throw new Error('fin de datos');
+      const len = src[pos] | (src[pos + 1] << 8);
+      pos += 4;
+      if (pos + len > fin) throw new Error('fin de datos');
+      for (let k = 0; k < len; k++) out.push(src[pos++]);
+    } else if (tipo === 1) {
+      if (!fijoL) {
+        const l = [];
+        for (let k = 0; k < 288; k++) l[k] = k < 144 ? 8 : k < 256 ? 9 : k < 280 ? 7 : 8;
+        fijoL = tabla(l); fijoD = tabla(new Array(30).fill(5));
+      }
+      bloque(fijoL, fijoD);
+    } else if (tipo === 2) {
+      const nlen = bits(5) + 257, ndist = bits(5) + 1, ncode = bits(4) + 4;
+      const orden = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+      const cl = new Array(19).fill(0);
+      for (let k = 0; k < ncode; k++) cl[orden[k]] = bits(3);
+      const hc = tabla(cl), l = [];
+      while (l.length < nlen + ndist) {
+        const sym = leer(hc);
+        if (sym < 16) l.push(sym);
+        else if (sym === 16) { if (!l.length) throw new Error('repetición inválida'); const r = 3 + bits(2), prev = l[l.length - 1]; for (let k = 0; k < r; k++) l.push(prev); }
+        else { const r = sym === 17 ? 3 + bits(3) : 11 + bits(7); for (let k = 0; k < r; k++) l.push(0); }
+      }
+      bloque(tabla(l.slice(0, nlen)), tabla(l.slice(nlen, nlen + ndist)));
+    } else throw new Error('bloque inválido');
+  } while (!ultimo);
+  return out;
+}
+
 /** Lo contrario de aFirestore (para leer lo que ya está guardado). */
 function deFirestore(f) {
   if (!f || typeof f !== 'object') return null;
@@ -342,4 +543,4 @@ function cambios(leidos, antes, ahora) {
   return out;
 }
 
-function Utilities_iso_(d) { return d instanceof Date && !isNaN(d) ? d.toISOString() : ''; }
+function Utilities_iso_(d) { return d && typeof d.getTime === 'function' && !isNaN(d.getTime()) ? d.toISOString() : ''; }

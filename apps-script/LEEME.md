@@ -14,6 +14,19 @@ la confirmas.
 5. Mira el registro de ejecución: muestra las facturas que encontró, sin guardar nada.
 6. Si se ven bien, ejecuta `revisarFacturas` (las guarda en la app) y luego `instalarActivador` (deja la revisión diaria cerca de las 7 a. m.).
 
+## De dónde saca el valor
+
+1. Del XML de la factura electrónica que viene en el .zip (Claro, Acueducto).
+2. Del código de barras de pago: el número que va debajo de las barras, con
+   "(3900)" seguido del valor. Lo trae casi toda factura de servicios en Colombia.
+3. Del texto del correo ("Valor a pagar", "Monto a pagar"...), como Sanitas.
+4. Si el correo no lo trae, del PDF adjunto (Vanti). El script lee el texto del
+   PDF ahí mismo; no lo guarda ni lo sube a ningún lado, y no pide permisos nuevos.
+
+La fecha límite sale del XML, del código de barras, del texto ("fecha límite",
+"pago oportuno"...) o, en el PDF, de la primera fecha que cae después del día
+en que llegó el correo.
+
 ## Permisos que pide
 
 - Leer Gmail (solo lectura: no borra, no marca, no mueve correos).
