@@ -830,7 +830,7 @@ function decodificar_(b, cm, todas) {
     todas.forEach(c => { const r = con(c); if (r.r >= 0.9 && (!mejor || r.r > mejor.r)) mejor = r; });
     if (mejor) return mejor.t;
   }
-  return b;
+  return b.replace(/[\t\r\f]/g, ' ').replace(/\x08/g, '');
 }
 
 /** Texto de una parte de página: una línea por cada vez que se escribe (Tj, TJ, ', "). */
@@ -851,7 +851,10 @@ function textoPagina_(c, letras, todas) {
         if (x === '\\') {
           const y = c[j + 1];
           if (/[0-7]/.test(y)) { const o = /^[0-7]{1,3}/.exec(c.slice(j + 1, j + 4))[0]; t += String.fromCharCode(parseInt(o, 8)); j += 1 + o.length; continue; }
-          const esc = { n: '\n', r: '', t: ' ', b: '', f: '', '\n': '', '\r': '' };
+          // Cada escape vale su byte tal cual: en letras de 2 bytes (las del extracto
+          // de Nu) \t, \r o \f son la mitad de un número, no un espacio.
+          if (y === '\r' || y === '\n') { j += y === '\r' && c[j + 2] === '\n' ? 3 : 2; continue; } // sigue en la otra línea
+          const esc = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
           t += y in esc ? esc[y] : y;
           j += 2; continue;
         }
