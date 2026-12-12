@@ -28,6 +28,15 @@
       "purpose": "maskable"
     }
   ],
+  "share_target": {
+    "action": "/presupuesto-familiar/",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
   "shortcuts": [
     {
       "name": "Gasto rápido",
