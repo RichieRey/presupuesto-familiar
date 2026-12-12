@@ -191,8 +191,39 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 .ai-row label{font-size:12.5px;font-weight:600;flex:1}
 .ai-row input{width:148px;padding:5px 9px;border:1px solid var(--border);border-radius:7px;font-size:13px;text-align:right;background:#F8FAFC}
 .ai-row input:focus{outline:none;border-color:var(--blue);background:#fff}
-#toast{position:fixed;bottom:20px;right:20px;background:#1E293B;color:#F1F5F9;padding:8px 15px;border-radius:9px;font-size:12.5px;opacity:0;transition:opacity .3s;z-index:100;pointer-events:none}
+#toast{position:fixed;bottom:88px;right:20px;background:#1E293B;color:#F1F5F9;padding:8px 15px;border-radius:9px;font-size:12.5px;opacity:0;transition:opacity .3s;z-index:100;pointer-events:none;max-width:calc(100vw - 40px)}
 #toast.show{opacity:1}
+
+/* GASTO RÁPIDO */
+#fab{position:fixed;right:20px;bottom:20px;width:58px;height:58px;border-radius:50%;border:none;background:#1D4ED8;color:#fff;font-size:30px;line-height:1;cursor:pointer;box-shadow:0 6px 18px rgba(29,78,216,.45);z-index:30;display:flex;align-items:center;justify-content:center}
+#fab:active{transform:scale(.95)}
+#sb.open~#fab{display:none}
+#qa-ov{display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:60;align-items:flex-end;justify-content:center}
+#qa-ov.open{display:flex}
+#qa-sheet{background:#fff;width:100%;max-width:440px;border-radius:16px 16px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
+@media(min-width:641px){#qa-ov{align-items:center}#qa-sheet{border-radius:16px}}
+#qa-sheet h3{font-size:16px;font-weight:700}
+#qa-sheet .qa-sub{font-size:12px;color:var(--muted);margin-top:-6px}
+#qa-amt{font-size:28px;font-weight:700;text-align:center;padding:10px;border:2px solid var(--border);border-radius:12px;width:100%;color:var(--text)}
+#qa-amt:focus{outline:none;border-color:var(--blue)}
+#qa-sheet select,#qa-sheet input.qa-in{width:100%;padding:10px;border:1px solid var(--border);border-radius:10px;font-size:15px;background:#F8FAFC;color:var(--text)}
+#qa-sheet label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin-bottom:-6px}
+.qa-chips{display:flex;flex-wrap:wrap;gap:6px}
+.qa-chip{padding:6px 10px;border-radius:999px;border:1px solid var(--border);background:#F8FAFC;font-size:12.5px;cursor:pointer;color:var(--text)}
+.qa-chip.sel{background:#1D4ED8;border-color:#1D4ED8;color:#fff}
+.qa-acts{display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:4px}
+.qa-acts .btn{justify-content:center;padding:12px!important;font-size:15px!important}
+/* Movimientos rápidos del mes */
+.mv-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #F1F5F9}
+.mv-row:last-child{border-bottom:none}
+.mv-main{flex:1;min-width:0}
+.mv-l{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mv-s{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mv-v{font-size:13px;font-weight:700;color:var(--red);white-space:nowrap}
+.mv-x{border:none;background:none;color:var(--muted);font-size:14px;cursor:pointer;padding:4px 6px;border-radius:6px}
+.mv-x:hover{background:#FEF2F2;color:var(--red)}
+/* Gastos fijos */
+.fx-tag{font-size:10px;margin-left:4px;opacity:.8}
 
 @media(max-width:900px){
   #sb{width:160px;min-width:160px}#main{margin-left:160px;padding:14px}
@@ -227,7 +258,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 }
 @media print{
   *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}
-  #sb,#toast,.ph .acts,.btn,.sbb,.gh .ti,.info-bar{display:none!important}
+  #sb,#toast,#fab,#qa-ov,.ph .acts,.btn,.sbb,.gh .ti,.info-bar,.mv-x{display:none!important}
   #main{margin-left:0!important;padding:8px 12px!important}
   body{background:#fff!important;color:#000!important;font-size:11px!important}
   .card{box-shadow:none!important;border:1px solid #E2E8F0!important;padding:10px!important;margin-bottom:8px!important;break-inside:avoid}
@@ -295,6 +326,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
     <a href="#" onclick="setView('table');return false" id="btn-table"><span>📝</span>Vista tabla</a>
     <a href="#" onclick="setView('annual');return false" id="btn-annual"><span>📊</span>Resumen anual</a>
     <a href="#" onclick="setView('analysis');return false" id="btn-analysis"><span>📈</span>Análisis</a>
+    <a href="#" onclick="setView('fixed');return false" id="btn-fixed"><span>📌</span>Gastos fijos</a>
     <div class="div"></div>
     <button class="drive-btn" id="drive-btn" onclick="handleDriveClick()">
       <span id="drive-icon">☁️</span><span id="drive-label">Conectar cuenta</span>
@@ -339,6 +371,25 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   <div id="content"></div>
 </div>
 <div id="toast"></div>
+
+<button id="fab" onclick="openQuick()" aria-label="Anotar gasto" title="Anotar gasto">+</button>
+<div id="qa-ov" onclick="if(event.target===this)closeQuick()">
+  <form id="qa-sheet" onsubmit="saveQuick();return false" autocomplete="off">
+    <h3>Anotar gasto</h3>
+    <div class="qa-sub" id="qa-sub"></div>
+    <input id="qa-amt" inputmode="numeric" placeholder="$ 0" oninput="fmtAmt(this)" aria-label="Monto">
+    <div class="qa-chips" id="qa-recent"></div>
+    <label for="qa-cat">Categoría</label>
+    <select id="qa-cat" onchange="markChip()"></select>
+    <label for="qa-month">Mes</label>
+    <select id="qa-month" onchange="updQuickSub()"></select>
+    <input id="qa-note" class="qa-in" maxlength="80" placeholder="Nota (opcional), ej. D1, droguería">
+    <div class="qa-acts">
+      <button type="button" class="btn btn-g" onclick="closeQuick()">Cancelar</button>
+      <button type="submit" class="btn btn-p">Anotar</button>
+    </div>
+  </form>
+</div>
 
 <script>
 // ── CONSTANTS ──────────────────────────────────────────────────────────────
@@ -386,21 +437,109 @@ const ED={
 
 // ── STATE ─────────────────────────────────────────────────────────────────
 let D=null,V='month-0',CH={};
+let FXD=null; // borrador de la pantalla de gastos fijos
 let COL=JSON.parse(localStorage.getItem('pf_col')||'{}');
 
-function emptyM(){return{ing:[0,0,0],gas:new Array(EC).fill(0),deu:[0,0,0,0,0]};}
+function emptyM(){return{ing:[0,0,0],gas:new Array(EC).fill(0),deu:[0,0,0,0,0],mov:[]};}
+// Valores fijos del año: mismo formato que un mes. 0 = no es fijo.
+function emptyFixed(){return{ing:[0,0,0],gas:new Array(EC).fill(0),deu:[0,0,0,0,0]};}
+const FK=['ing','gas','deu'];
 
-// Estructura: D.year/D.ai/D.months son el año que se está viendo.
-// Los demás años se guardan en D.years["AAAA"]={ai,months}.
-// Datos viejos sin D.years quedan como el año que tenían seleccionado.
-function normalizeD(){
-  if(!D||typeof D!=='object')D={};
-  if(!D.year)D.year=new Date().getFullYear();
-  if(!D.months)D.months={};
-  for(let m=0;m<12;m++)if(!D.months[m])D.months[m]=emptyM();
-  if(!D.years||typeof D.years!=='object')D.years={};
-  delete D.years[String(D.year)]; // el año activo vive en D.months, no duplicado
+function normFixed(f){
+  const e=emptyFixed();
+  if(f&&typeof f==='object')FK.forEach(k=>{if(Array.isArray(f[k]))e[k]=e[k].map((_,i)=>+f[k][i]||0);});
+  return e;
 }
+// Completa un mes viejo sin borrar nada de lo que tenga
+function normMonth(mo){
+  if(!mo||typeof mo!=='object')return emptyM();
+  const e=emptyM();
+  FK.forEach(k=>{
+    if(!Array.isArray(mo[k]))mo[k]=e[k];
+    else for(let i=mo[k].length;i<e[k].length;i++)mo[k][i]=0;
+  });
+  if(!Array.isArray(mo.mov))mo.mov=[];
+  return mo;
+}
+function normMonths(ms){
+  if(!ms||typeof ms!=='object')ms={};
+  for(let m=0;m<12;m++)ms[m]=normMonth(ms[m]);
+  return ms;
+}
+
+// Estructura: D.year/D.ai/D.months/D.fixed son el año que se está viendo.
+// Los demás años se guardan en D.years["AAAA"]={ai,months,fixed}.
+// Datos viejos sin D.years quedan como el año que tenían seleccionado.
+function normalizeData(o){
+  if(!o||typeof o!=='object')o={};
+  if(!o.year)o.year=new Date().getFullYear();
+  o.months=normMonths(o.months);
+  o.fixed=normFixed(o.fixed);
+  if(!o.years||typeof o.years!=='object')o.years={};
+  delete o.years[String(o.year)]; // el año activo vive en o.months, no duplicado
+  Object.keys(o.years).forEach(y=>{
+    const yy=o.years[y];
+    if(!yy||typeof yy!=='object'){delete o.years[y];return;}
+    yy.months=normMonths(yy.months);
+    yy.fixed=normFixed(yy.fixed);
+  });
+  return o;
+}
+function normalizeD(){D=normalizeData(D);}
+
+// Meses de un año dentro de un objeto de datos (el visible o uno guardado)
+function monthsOf(data,year){
+  if(+data.year===+year)return data.months;
+  const k=String(year);
+  if(!data.years[k])data.years[k]={ai:0,months:normMonths({}),fixed:emptyFixed()};
+  return data.years[k].months;
+}
+
+// ── GASTO RÁPIDO (funciones puras sobre un objeto de datos) ──────────────
+// mov={id,t:'gas',i,v,n,by,at}. Suma v al campo y guarda el registro.
+// Si el id ya está, no hace nada (así un reintento no suma dos veces).
+function addMov(data,year,m,mov){
+  normalizeData(data);
+  const mo=monthsOf(data,year)[m];
+  if(mo.mov.some(x=>x.id===mov.id))return false;
+  mo[mov.t][mov.i]=(+mo[mov.t][mov.i]||0)+(+mov.v||0);
+  mo.mov.push(mov);
+  return true;
+}
+function removeMov(data,year,m,id){
+  normalizeData(data);
+  const mo=monthsOf(data,year)[m];
+  const k=mo.mov.findIndex(x=>x.id===id);
+  if(k<0)return false;
+  const x=mo.mov[k];
+  mo[x.t][x.i]=Math.max(0,(+mo[x.t][x.i]||0)-(+x.v||0));
+  mo.mov.splice(k,1);
+  return true;
+}
+
+// ── GASTOS FIJOS ──────────────────────────────────────────────────────────
+// Pone los fijos nuevos en los meses from..to. Un campo se llena si está en 0
+// o si tiene el fijo anterior; si tiene otro valor (algo que cambiaste a mano)
+// se deja como está.
+function applyFixed(months,oldF,newF,from,to){
+  if(to===undefined)to=11;
+  let set=0,kept=0;
+  for(let m=from;m<=to;m++){
+    const mo=months[m]=normMonth(months[m]);
+    FK.forEach(k=>newF[k].forEach((nv,i)=>{
+      if(!(nv>0))return;
+      const cur=+mo[k][i]||0;
+      if(cur===nv)return;
+      const ov=+oldF[k][i]||0;
+      if(cur===0||(ov>0&&cur===ov)){mo[k][i]=nv;set++;}
+      else kept++;
+    }));
+  }
+  return{set,kept};
+}
+function hasFixed(f){return FK.some(k=>f[k].some(v=>v>0));}
+// Copia de un mes sin el registro de gastos rápidos
+function cloneMonth(mo){const c=JSON.parse(JSON.stringify(mo));c.mov=[];return c;}
 
 function loadD(){
   try{
@@ -426,13 +565,14 @@ function saveD(silent,localOnly){
 // Cambia el año visible: guarda el actual en D.years y carga el nuevo (vacío si no existe)
 function switchYear(y){
   y=+y;if(!y||y===+D.year)return;
-  D.years[String(D.year)]={ai:+D.ai||0,months:D.months};
+  D.years[String(D.year)]={ai:+D.ai||0,months:D.months,fixed:D.fixed};
   const next=D.years[String(y)];
   delete D.years[String(y)];
   D.year=y;
   D.ai=next?(+next.ai||0):0;
-  D.months=next?next.months:{};
-  for(let m=0;m<12;m++)if(!D.months[m])D.months[m]=emptyM();
+  D.months=normMonths(next?next.months:{});
+  D.fixed=normFixed(next&&next.fixed);
+  FXD=null;
   saveD(true);
 }
 
@@ -467,7 +607,7 @@ function fPct(n){return(+n||0).toFixed(1)+'%';}
 function fShort(n){const v=Math.abs(Math.round(+n||0));return(n<0?'-':'')+'$'+(v>=1e6?(v/1e6).toFixed(2)+'M':v>=1e3?(v/1000).toFixed(0)+'K':v.toLocaleString('es-CO'));}
 
 // ── VIEW ──────────────────────────────────────────────────────────────────
-function setView(v){V=v;renderSB();renderC();if(window.innerWidth<=640)closeSB();}
+function setView(v){if(v==='fixed'&&V!=='fixed')FXD=null;V=v;renderSB();renderC();if(window.innerWidth<=640)closeSB();}
 function changeYear(d){switchYear((+D.year||new Date().getFullYear())+d);renderSB();renderC();}
 
 function renderSB(){
@@ -483,7 +623,7 @@ function renderSB(){
     h+=`<button onclick="setView('month-${m}')" class="mg-btn ${act?'active':''} ${hd?'hd':''}">${MNS3[m]}</button>`;
   }
   document.getElementById('mnav').innerHTML=h;
-  ['table','annual','analysis'].forEach(k=>{
+  ['table','annual','analysis','fixed'].forEach(k=>{
     const el=document.getElementById(`btn-${k}`);
     if(el)el.className=V===k?'active':'';
   });
@@ -551,6 +691,7 @@ function renderC(){
   if(V.startsWith('month-'))renderMV(+V.split('-')[1],el);
   else if(V==='table')renderTV(el);
   else if(V==='annual')renderAV(el);
+  else if(V==='fixed')renderFV(el);
   else renderAnV(el);
 }
 
@@ -559,9 +700,10 @@ function renderMV(m,el){
   const d=D.months[m];
   const c=cm(m);const aS=acc(m);
 
+  const fx=(k,i)=>D.fixed[k][i]>0?`<span class="fx-tag" title="Fijo: ${fCOP(D.fixed[k][i])}">📌</span>`:'';
   const iH=IL.map((lb,i)=>{
     const v=+d.ing[i]||0;
-    return`<div class="fr"><label class="ess"><strong>${lb}</strong></label>
+    return`<div class="fr"><label class="ess"><strong>${lb}</strong>${fx('ing',i)}</label>
       <input type="number" min="0" step="1000" value="${v||''}" placeholder="0" class="${v>0?'nz':''}"
         onchange="upd(${m},'ing',${i},this.value)" oninput="this.className=parseFloat(this.value)>0?'nz':''"></div>`;
   }).join('');
@@ -581,7 +723,7 @@ function renderMV(m,el){
     <div id="gi-${gi}" style="display:${isCol?'none':'block'}">`;
     g.i.forEach((item,ii)=>{
       const idx=si+ii;const v=+d.gas[idx]||0;
-      eH+=`<div class="fr"><label class="${item.e?'ess':''}">${item.l}</label>
+      eH+=`<div class="fr"><label class="${item.e?'ess':''}">${item.l}${fx('gas',idx)}</label>
         <input type="number" min="0" step="1000" value="${v||''}" placeholder="0" class="${v>0?'nz':''}"
           onchange="upd(${m},'gas',${idx},this.value)" oninput="this.className=parseFloat(this.value)>0?'nz':''"></div>`;
     });
@@ -590,7 +732,7 @@ function renderMV(m,el){
 
   const dH=DL.map((lb,i)=>{
     const v=+d.deu[i]||0;
-    return`<div class="fr"><label>${lb}</label>
+    return`<div class="fr"><label>${lb}${fx('deu',i)}</label>
       <input type="number" min="0" step="1000" value="${v||''}" placeholder="0" class="${v>0?'nz':''}"
         onchange="upd(${m},'deu',${i},this.value)" oninput="this.className=parseFloat(this.value)>0?'nz':''"></div>`;
   }).join('');
@@ -598,6 +740,7 @@ function renderMV(m,el){
   el.innerHTML=`
     <div class="ph"><h2>${MN[m]} ${D.year||2025}</h2>
       <div class="acts">
+        ${hasFixed(D.fixed)?`<button class="btn btn-p" onclick="fillFixedMonth(${m})" title="Llena los campos vacíos con los gastos fijos">📌 Poner fijos</button>`:''}
         ${m>0?`<button class="btn btn-y" onclick="copyPrev(${m})">📋 Copiar ${MN[m-1]}</button>`:'<button class="btn btn-y" disabled>📋 Copiar anterior</button>'}
         <button class="btn btn-r" onclick="clearMonth(${m})">🗑 Limpiar mes</button>
         <button class="btn btn-g" onclick="printView('${MN[m]} ${D.year||2025}')">🖨️ Imprimir</button>
@@ -618,7 +761,41 @@ function renderMV(m,el){
         ${eH}
         <div class="rt" id="rt-gas-${m}"><span>Total Gastos</span><span class="neg">${fCOP(c.tg)}</span></div>
       </div>
-    </div>`;
+    </div>
+    ${movH(m)}`;
+}
+
+// Lista de gastos rápidos del mes (los más nuevos arriba)
+function movH(m){
+  const list=(D.months[m].mov||[]).slice().reverse();
+  if(!list.length)return'';
+  const tot=list.reduce((a,x)=>a+(+x.v||0),0);
+  const rows=list.map(x=>{
+    const dt=x.at?new Date(x.at):null;
+    const f=dt&&!isNaN(dt)?dt.toLocaleDateString('es-CO',{day:'2-digit',month:'short'}):'';
+    const sub=[f,x.by,x.n].filter(Boolean).map(esc).join(' · ');
+    const del=/^[a-z0-9]+$/.test(x.id||'')?`<button class="mv-x" onclick="delMov(${m},'${x.id}')" title="Quitar">✕</button>`:'';
+    return`<div class="mv-row"><div class="mv-main"><div class="mv-l">${esc(catLabel(x.t,x.i))}</div><div class="mv-s">${sub}</div></div>
+      <div class="mv-v">${fCOP(x.v)}</div>${del}</div>`;
+  }).join('');
+  return`<div class="card" style="margin-top:13px">
+    <div class="ct"><span class="dot" style="background:#1D4ED8"></span>Gastos rápidos del mes
+      <span style="margin-left:auto;font-size:11px">${list.length} · ${fCOP(tot)}</span></div>
+    ${rows}</div>`;
+}
+function esc(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function catLabel(t,i){
+  if(t==='gas'){for(let g=0;g<EG.length;g++)if(i>=GSI[g]&&i<GSI[g]+EG[g].i.length)return EG[g].i[i-GSI[g]].l;}
+  if(t==='deu')return DL[i]||'Deuda';
+  if(t==='ing')return IL[i]||'Ingreso';
+  return'Gasto';
+}
+
+function fillFixedMonth(m){
+  const r=applyFixed(D.months,emptyFixed(),D.fixed,m,m);
+  if(!r.set){toast(r.kept?'Los campos fijos ya tienen valores en este mes':'Este mes ya tiene los fijos');return;}
+  saveD(true);renderSB();renderC();
+  toast(`📌 ${r.set} valores fijos puestos en ${MN[m]}`);
 }
 
 function scH(c,aS){
@@ -672,7 +849,7 @@ function toggleGroup(gi){
 function copyPrev(m){
   if(m===0)return;
   if(!confirm(`¿Copiar todos los datos de ${MN[m-1]} a ${MN[m]}?\nEsto reemplazará los valores actuales de ${MN[m]}.`))return;
-  D.months[m]=JSON.parse(JSON.stringify(D.months[m-1]));
+  D.months[m]=cloneMonth(D.months[m-1]);
   saveD();setView(V);
 }
 function clearMonth(m){
@@ -823,8 +1000,8 @@ function fillRow(type,idx){
 function applyMonthToAll(){
   const src=+document.getElementById('copy-src').value;
   if(!confirm(`¿Aplicar TODOS los valores de ${MN[src]} a los 12 meses?\nEsto reemplazará los datos de todos los meses.`))return;
-  const base=JSON.parse(JSON.stringify(D.months[src]));
-  for(let m=0;m<12;m++)D.months[m]=JSON.parse(JSON.stringify(base));
+  const base=D.months[src];
+  for(let m=0;m<12;m++)if(m!==src)D.months[m]=cloneMonth(base);
   saveD();
   toast(`${MN[src]} aplicado a todos los meses ✓`);
   renderTV(document.getElementById('content'));
@@ -1031,6 +1208,172 @@ function renderCharts(){
       ]},
       options:{responsive:true,scales:{y:{ticks:{callback:v=>'$'+(v/1e6).toFixed(1)+'M',font:{size:10}},grid:{color:'rgba(0,0,0,.04)'}},x:{ticks:{font:{size:10}}}},
         plugins:{legend:{position:'top',labels:{font:{size:11},boxWidth:12}},tooltip:{callbacks:{label:c=>` ${c.dataset.label}: ${fCOP(c.raw)}`}}}}});
+  }
+}
+
+// ── VISTA GASTOS FIJOS ─────────────────────────────────────────────────────
+function fxDraft(){if(!FXD)FXD=JSON.parse(JSON.stringify(D.fixed));return FXD;}
+function fxSet(k,i,val,inp){
+  fxDraft()[k][i]=parseFloat(val)||0;
+  if(inp)inp.className=parseFloat(val)>0?'nz':'';
+  const el=document.getElementById('fx-sum');if(el)el.innerHTML=fxSumH();
+}
+function fxTot(k){return fxDraft()[k].reduce((a,b)=>a+(+b||0),0);}
+function fxSumH(){
+  const ti=fxTot('ing'),tg=fxTot('gas'),td=fxTot('deu'),lib=ti-tg-td;
+  return`<div class="sc"><div class="sl">💵 Ingresos fijos</div><div class="sv">${fCOP(ti)}</div></div>
+    <div class="sc"><div class="sl">💸 Gastos fijos</div><div class="sv">${fCOP(tg)}</div></div>
+    <div class="sc"><div class="sl">💳 Cuotas fijas</div><div class="sv">${fCOP(td)}</div></div>
+    <div class="sc"><div class="sl">🛒 Queda para el día a día</div><div class="sv ${lib>=0?'pos':'neg'}">${fCOP(lib)}</div><div class="ss">por mes, antes de gastos variables</div></div>`;
+}
+function fxFromMonth(){
+  const m=+document.getElementById('fx-src').value;
+  const mo=D.months[m];
+  FXD={ing:mo.ing.slice(),gas:mo.gas.slice(),deu:mo.deu.slice()};
+  // los gastos rápidos no son fijos: se descuentan
+  (mo.mov||[]).forEach(x=>{if(FXD[x.t])FXD[x.t][x.i]=Math.max(0,(+FXD[x.t][x.i]||0)-(+x.v||0));});
+  renderC();toast(`Tomados los valores de ${MN[m]}. Borra los que no sean fijos.`);
+}
+function fxFromPrevYear(){
+  const p=D.years[String(+D.year-1)];
+  if(!p||!hasFixed(normFixed(p.fixed)))return;
+  FXD=normFixed(p.fixed);
+  renderC();toast(`Traídos los fijos de ${+D.year-1}. Revisa y guarda.`);
+}
+function saveFixed(){
+  const from=+document.getElementById('fx-from').value;
+  const nf=normFixed(fxDraft());
+  const r=applyFixed(D.months,D.fixed,nf,from);
+  D.fixed=nf;FXD=null;
+  saveD(true);renderSB();renderC();
+  let msg=`📌 Fijos guardados. ${r.set} valores puestos de ${MN[from]} a Diciembre`;
+  if(r.kept)msg+=`; ${r.kept} ya tenían otro valor y no se tocaron`;
+  toast(msg);
+}
+function renderFV(el){
+  const f=fxDraft();
+  const row=(k,i,lb,cls)=>{const v=+f[k][i]||0;
+    return`<div class="fr"><label class="${cls||''}">${lb}</label>
+      <input type="number" min="0" step="1000" value="${v||''}" placeholder="—" class="${v>0?'nz':''}"
+        oninput="fxSet('${k}',${i},this.value,this)"></div>`;};
+  let gH='';
+  EG.forEach((g,gi)=>{
+    gH+=`<div class="gh" style="cursor:default"><span class="ghd" style="background:${g.c}"></span><span class="gn">${g.n}</span></div>`;
+    g.i.forEach((item,ii)=>{gH+=row('gas',GSI[gi]+ii,item.l,item.e?'ess':'');});
+  });
+  const nowY=new Date().getFullYear(),nowM=new Date().getMonth();
+  const defFrom=+D.year===nowY?nowM:0;
+  const prev=D.years[String(+D.year-1)];
+  const canPrev=!hasFixed(f)&&prev&&hasFixed(normFixed(prev.fixed));
+  el.innerHTML=`
+    <div class="ph"><h2>📌 Gastos fijos ${D.year}</h2>
+      <div class="acts">
+        <span style="font-size:12px;color:var(--muted)">Aplicar desde</span>
+        <select id="fx-from" class="fs">${MN.map((n,i)=>`<option value="${i}" ${i===defFrom?'selected':''}>${n}</option>`).join('')}</select>
+        <button class="btn btn-p" onclick="saveFixed()">💾 Guardar y aplicar</button>
+      </div>
+    </div>
+    <div class="info-bar">ℹ️ <span>Escribe una sola vez lo que se repite cada mes: sueldos, arriendo, servicios, celulares, cuotas. Al guardar se llena en los meses desde el que elijas. Si un mes ya tiene otro valor que cambiaste a mano, se respeta. Deja en blanco lo que varía.</span></div>
+    <div class="card" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <span style="font-size:12px;color:var(--muted)">Arrancar rápido:</span>
+      <select id="fx-src" class="fs">${MN.map((n,i)=>`<option value="${i}" ${i===(defFrom>0?defFrom-1:0)?'selected':''}>${n}</option>`).join('')}</select>
+      <button class="btn btn-g" onclick="fxFromMonth()">Tomar valores de ese mes</button>
+      ${canPrev?`<button class="btn btn-y" onclick="fxFromPrevYear()">📋 Traer fijos de ${+D.year-1}</button>`:''}
+    </div>
+    <div class="sg" id="fx-sum">${fxSumH()}</div>
+    <div class="g2">
+      <div>
+        <div class="card"><div class="ct"><span class="dot" style="background:#22C55E"></span>Ingresos fijos</div>
+          ${IL.map((lb,i)=>row('ing',i,`<strong>${lb}</strong>`,'ess')).join('')}</div>
+        <div class="card"><div class="ct"><span class="dot" style="background:#F97316"></span>Cuotas de deudas</div>
+          ${DL.map((lb,i)=>row('deu',i,lb)).join('')}</div>
+      </div>
+      <div class="card" style="margin-bottom:0"><div class="ct"><span class="dot" style="background:#EF4444"></span>Gastos fijos</div>${gH}</div>
+    </div>`;
+}
+
+// ── GASTO RÁPIDO (pantalla) ────────────────────────────────────────────────
+let QY=null; // año al que va el gasto (el visible al abrir)
+function recentCats(){try{return(JSON.parse(localStorage.getItem('pf_recent_cats')||'[]')).filter(i=>i>=0&&i<EC).slice(0,4);}catch(e){return[];}}
+function openQuick(){
+  QY=+D.year;
+  const nowY=new Date().getFullYear();
+  let m=0;
+  if(QY===nowY)m=new Date().getMonth();
+  else if(V.startsWith('month-'))m=+V.split('-')[1];
+  const cat=document.getElementById('qa-cat');
+  cat.innerHTML=EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.map((it,ii)=>`<option value="${GSI[gi]+ii}">${it.l}</option>`).join('')}</optgroup>`).join('');
+  const rc=recentCats();
+  const ali=GSI[3]; // Alimentos hogar por defecto
+  cat.value=String(rc.length?rc[0]:ali);
+  document.getElementById('qa-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===m?'selected':''}>${n} ${QY}</option>`).join('');
+  document.getElementById('qa-recent').innerHTML=rc.map(i=>`<button type="button" class="qa-chip" data-i="${i}" onclick="pickChip(${i})">${esc(catLabel('gas',i))}</button>`).join('');
+  document.getElementById('qa-amt').value='';
+  document.getElementById('qa-note').value='';
+  markChip();updQuickSub();
+  document.getElementById('qa-ov').classList.add('open');
+  setTimeout(()=>document.getElementById('qa-amt').focus(),50);
+}
+function closeQuick(){document.getElementById('qa-ov').classList.remove('open');}
+function pickChip(i){document.getElementById('qa-cat').value=String(i);markChip();}
+function markChip(){
+  const v=document.getElementById('qa-cat').value;
+  document.querySelectorAll('#qa-recent .qa-chip').forEach(b=>b.classList.toggle('sel',b.dataset.i===v));
+}
+function updQuickSub(){
+  const m=+document.getElementById('qa-month').value;
+  document.getElementById('qa-sub').textContent=`Se suma a ${MN[m]} ${QY}`;
+}
+function parseAmt(t){return parseInt(String(t).replace(/\D/g,''),10)||0;}
+function fmtAmt(inp){const v=parseAmt(inp.value);inp.value=v?'$ '+v.toLocaleString('es-CO'):'';}
+function whoAmI(){
+  const u=fsAuth.currentUser;
+  if(!u)return'Este dispositivo';
+  return(u.displayName||'').split(' ')[0]||(u.email||'').split('@')[0]||'';
+}
+function newId(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8);}
+function saveQuick(){
+  const v=parseAmt(document.getElementById('qa-amt').value);
+  if(!v){toast('Escribe el monto');document.getElementById('qa-amt').focus();return;}
+  const i=+document.getElementById('qa-cat').value;
+  const m=+document.getElementById('qa-month').value;
+  const n=document.getElementById('qa-note').value.trim().slice(0,80);
+  const mov={id:newId(),t:'gas',i,v,n,by:whoAmI(),at:new Date().toISOString()};
+  const rc=[i,...recentCats().filter(x=>x!==i)].slice(0,4);
+  localStorage.setItem('pf_recent_cats',JSON.stringify(rc));
+  closeQuick();
+  const y=QY;
+  commitMov(data=>addMov(data,y,m,mov),`✓ ${fCOP(v)} en ${catLabel('gas',i)}`);
+}
+function delMov(m,id){
+  if(!confirm('¿Quitar este gasto rápido? Se resta del mes.'))return;
+  const y=+D.year;
+  commitMov(data=>removeMov(data,y,m,id),'Gasto quitado');
+}
+// Aplica el cambio en este dispositivo y, con sesión iniciada, también en la nube
+// dentro de una transacción: se lee la versión más nueva del documento y se le
+// suma el gasto, así dos personas anotando al tiempo no se borran entre sí.
+async function commitMov(apply,okMsg){
+  const signed=!!fsAuth.currentUser;
+  if(signed&&syncTimer){ // subir antes lo que estaba pendiente de este dispositivo
+    clearTimeout(syncTimer);syncTimer=null;
+    try{await BUDGET_DOC.set(D);}catch(e){console.error(e);}
+  }
+  apply(D);saveD(true,true);renderSB();renderC();
+  if(!signed){toast(okMsg);return;}
+  setDriveStatus('syncing');
+  try{
+    await fsDb.runTransaction(async tx=>{
+      const s=await tx.get(BUDGET_DOC);
+      const data=s.exists?s.data():JSON.parse(JSON.stringify(D));
+      apply(data);
+      tx.set(BUDGET_DOC,data);
+    });
+    setDriveStatus('connected');toast(okMsg);
+  }catch(e){
+    console.error(e);
+    scheduleSave(); // sin conexión: se sube con el guardado normal
+    toast(okMsg+' (se sube cuando haya conexión)');
   }
 }
 
