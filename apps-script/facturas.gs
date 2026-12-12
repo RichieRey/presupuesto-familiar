@@ -1065,7 +1065,8 @@ function cuadreNu_(soloMirar) {
       return;
     }
     const mes = mesExtractoNu(pdf.nombre, textoCorreo_(msg.payload), new Date(+msg.internalDate));
-    const r = movsExtractoNu(texto, mes.y);
+    const propio = nombrePropioNu_(texto, msg.payload, textoCorreo_(msg.payload));
+    const r = movsExtractoNu(texto, mes.y, propio);
     const ext = {
       y: mes.y, m: mes.m,
       movs: r.movs.map(x => ({ f: x.f, d: x.d, v: x.v, r: x.r })),
@@ -1076,11 +1077,16 @@ function cuadreNu_(soloMirar) {
     const nombreMes = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre',
       'octubre', 'noviembre', 'diciembre'][mes.m] + ' ' + mes.y;
     if (soloMirar) {
-      Logger.log('Extracto de Nu de %s: %s salidas que cuentan como gasto, por $%s%s.', nombreMes, ext.movs.length, suma,
-        r.otros ? ' (además ' + r.otros + ' movimientos a tus cajitas o rendimientos, que no son gasto)' : '');
+      Logger.log('Extracto de Nu de %s: %s salidas que cuentan como gasto, por $%s.', nombreMes, String(ext.movs.length), String(suma));
+      if (r.aMi) Logger.log('No cuento %s envíos a tu propio nombre (es plata tuya que pasa a otra cuenta).', String(r.aMi));
+      if (r.otros - r.aMi > 0) Logger.log('Tampoco cuento %s movimientos a tus cajitas o rendimientos.', String(r.otros - r.aMi));
       if (r.cuadra === true) Logger.log('Cuadra con el total de salidas que dice el extracto. Todo bien.');
-      else if (r.cuadra === false) Logger.log('OJO: el extracto dice salidas por $%s y yo sumé $%s.', r.total, r.sumaSalidas);
-      ext.movs.slice(0, 12).forEach(x => Logger.log('  %s · %s · $%s · %s', x.f, x.d, x.v, x.r));
+      else if (r.cuadra === false) Logger.log('OJO: el extracto dice salidas por $%s y yo sumé $%s.', String(r.total), String(r.sumaSalidas));
+      else {
+        Logger.log('No encontré en el extracto el total de salidas para comparar. Copia las líneas de abajo y pásaselas a Claude (los números van tapados con 9):');
+        resumenTapadoNu(texto).forEach(l => Logger.log(l));
+      }
+      ext.movs.slice(0, 12).forEach(x => Logger.log('  %s · %s · $%s · %s', x.f, x.d, String(x.v), x.r));
       if (!ext.movs.length || r.cuadra === false) {
         Logger.log('No lo leí bien. Copia las líneas de abajo y pásaselas a Claude (los números van tapados con 9):');
         tapadoExtractoNu(texto).forEach(l => Logger.log(l));
@@ -1201,15 +1207,23 @@ const PROPIO_NU_ = /cajita|guardaste|guardado|bolsillo|ahorro programado|rendimi
  * Devuelve { movs:[{f,d,v,r}], total, sumaSalidas, cuadra, otros }:
  *  total: el total de salidas que trae el extracto (null si no trae),
  *  cuadra: si lo leído suma lo mismo que ese total (null si no se puede saber),
- *  otros: salidas a cajitas propias o rendimientos (no son gasto, no se guardan).
+ *  otros: salidas a cajitas propias, rendimientos o envíos a tu propio nombre (no son gasto, no se guardan),
+ *  aMi: cuántas de esas fueron envíos a tu propio nombre.
+ * propio(d): si la descripción es un envío a ti mismo (ver nombrePropioNu_).
  */
-function movsExtractoNu(texto, y) {
+function movsExtractoNu(texto, y, propio) {
   const lineas = String(texto || '').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const movs = [];
-  let fecha = '', sec = '', buf = [], totales = [], sumaSalidas = 0, otros = 0, empezo = false;
+  let fecha = '', sec = '', buf = [], totales = [], sumaSalidas = 0, otros = 0, aMi = 0, empezo = false, totPend = '';
   lineas.forEach(l0 => {
     let l = l0;
     const fi = fechaInicioNu_(l, y);
+    // Total con el valor en la línea siguiente ("Salidas" y abajo "-$1.234,00")
+    if (totPend) {
+      const pv = fi ? null : valorFinNu_(l);
+      const pend = totPend; totPend = '';
+      if (pv && !pv.resto) { if (pend === '-') totales.push(pv.v); return; }
+    }
     if (fi && fi.f) { fecha = fi.f; empezo = true; buf = []; l = fi.resto; if (!l) return; }
     const tot = /total\s+(?:de\s+)?(entradas|salidas|ingresos|egresos|dinero que (?:entr|sali))/i.exec(l)
       || /^(entradas|salidas|ingresos|egresos)\b/i.exec(l);
@@ -1217,6 +1231,7 @@ function movsExtractoNu(texto, y) {
       sec = /entr|ingres/i.test(tot[1]) ? '+' : '-';
       const tv = valorFinNu_(l);
       if (tv && sec === '-') totales.push(tv.v);
+      if (!tv) totPend = sec;
       buf = [];
       return;
     }
@@ -1233,6 +1248,7 @@ function movsExtractoNu(texto, y) {
     if (signo !== '-' || !(val.v > 0)) return;
     sumaSalidas += val.v;
     if (PROPIO_NU_.test(d)) { otros++; return; }
+    if (propio && propio(d)) { otros++; aMi++; return; }
     movs.push({ f: fecha, d: d || 'Movimiento Nu', v: val.v, r: rubroNu(d) });
   });
   // El extracto puede traer el total del mes, el de cada día o los dos (y el del mes ya suma los días).
@@ -1240,7 +1256,57 @@ function movsExtractoNu(texto, y) {
   const cuadra = !totales.length ? null
     : todos === sumaSalidas || todos === 2 * sumaSalidas || totales.indexOf(sumaSalidas) >= 0;
   const total = !totales.length ? null : cuadra ? sumaSalidas : Math.max.apply(null, totales);
-  return { movs: movs, total: total, sumaSalidas: sumaSalidas, cuadra: cuadra, otros: otros };
+  return { movs: movs, total: total, sumaSalidas: sumaSalidas, cuadra: cuadra, otros: otros, aMi: aMi };
+}
+
+const sinTildesNu_ = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/**
+ * Para saber si "Enviaste a FULANO" es plata que te mandas a ti mismo (a otra cuenta tuya).
+ * Tu nombre se saca solo: del encabezado del extracto (lo que va antes del primer movimiento),
+ * del destinatario y el saludo del correo ("Hola …"), y de tu dirección de Gmail. Se toma como tuyo si
+ * el destinatario tiene al menos dos palabras y todas están en tu nombre.
+ */
+function nombrePropioNu_(texto, payload, cuerpo) {
+  // Del correo solo el saludo ("Hola Ricardo"), no el resto del texto
+  const hola = /\bhola,?\s+([^\s,!.<]+(?:\s+[^\s,!.<]+)?)/i.exec(String(cuerpo || ''));
+  const fuentes = [encabezadoNu_(texto).join(' '), hola ? hola[1] : ''];
+  const pegados = [];
+  try {
+    ((payload && payload.headers) || []).forEach(h => { if (/^(to|delivered-to)$/i.test(h.name)) fuentes.push(h.value || ''); });
+  } catch (e) { /* sin encabezados */ }
+  try { pegados.push(Gmail.Users.getProfile('me').emailAddress || ''); } catch (e) { /* sin perfil */ }
+  return esEnvioPropioNu(fuentes, pegados);
+}
+/** Devuelve la función que decide si una descripción es un envío a tu propio nombre.
+ *  textos: donde aparece tu nombre en palabras; pegados: correos (ricardoperez28@…). */
+function esEnvioPropioNu(textos, pegados) {
+  const palabras = {};
+  textos.forEach(t => sinTildesNu_(t).split(/[^a-zñ]+/).forEach(w => { if (w.length >= 3) palabras[w] = 1; }));
+  const juntos = pegados.map(c => sinTildesNu_(String(c).split('@')[0]).replace(/[^a-zñ]/g, '')).filter(Boolean);
+  return d => {
+    const m = /^(?:enviaste a|env[ií]o a|transferencia a|transferiste a)\s+(.+)$/i.exec(String(d || '').trim());
+    if (!m) return false;
+    const ws = sinTildesNu_(m[1]).split(/[^a-zñ]+/).filter(w => w.length >= 3);
+    if (ws.length < 2) return false;
+    return ws.every(w => palabras[w] || (w.length >= 4 && juntos.some(j => j.indexOf(w) >= 0)));
+  };
+}
+/** Líneas antes del primer movimiento con fecha (el encabezado y el resumen del extracto). */
+function encabezadoNu_(texto) {
+  const l = String(texto || '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const i = l.findIndex(x => fechaInicioNu_(x, 2000));
+  return l.slice(0, i < 0 ? Math.min(40, l.length) : Math.min(i, 60));
+}
+/** El resumen del extracto con los números tapados: el encabezado y las líneas que hablan de
+ *  totales, entradas, salidas o saldo, con la línea de abajo (por si el valor va aparte). */
+function resumenTapadoNu(texto) {
+  const l = String(texto || '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const out = encabezadoNu_(texto).slice(0, 40);
+  l.forEach((x, i) => {
+    if (out.length < 80 && /total|entrad|salid|saldo|sali[oó]|entr[oó]|resumen/i.test(x)) out.push(x, l[i + 1] || '');
+  });
+  return out.map(x => x.replace(/\d/g, '9').slice(0, 120));
 }
 
 /** Las líneas del extracto con los números tapados (para ajustar el lector sin ver cifras). */
