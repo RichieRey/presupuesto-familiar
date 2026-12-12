@@ -35,7 +35,7 @@ const CONFIG = {
 // El rubro tiene que ser igual a uno de la app; al confirmar se puede cambiar.
 const PROVEEDORES = [
   { de: /acueducto\.com\.co/i,      nombre: 'Acueducto',            rubro: 'Agua / Administración' },
-  { de: /grupovanti\.com/i,         nombre: 'Gas Vanti',            rubro: 'Energía eléctrica' },
+  { de: /grupovanti\.com/i,         nombre: 'Gas Vanti',            rubro: 'Gas' },
   { de: /enel\.com|codensa/i,       nombre: 'Luz Enel',             rubro: 'Energía eléctrica' },
   { de: /claro\.com\.co/i,          nombre: 'Claro hogar',          rubro: 'Internet' },
   { de: /epssanitas\.com/i,         nombre: 'Sanitas plan premium', rubro: 'Plan médico y medicamentos' },

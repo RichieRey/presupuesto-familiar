@@ -483,7 +483,7 @@ const DL=['Tarjetas de crédito','Préstamos personales','Préstamos vehiculares
 const EG=[
   {n:'Vivienda',      c:'#3B82F6',i:[{l:'Alquiler de vivienda',e:true}]},
   {n:'Servicios',     c:'#8B5CF6',i:[
-    {l:'Agua / Administración',e:true},{l:'Energía eléctrica',e:true},
+    {l:'Agua / Administración',e:true},{l:'Energía eléctrica',e:true},{l:'Gas',e:true,k:25},
     {l:'Celular Ricardo',e:true},{l:'Celular Jeraldine',e:true},
     {l:'Internet',e:true},{l:'Cable / Streaming',e:false}
   ]},
@@ -498,8 +498,11 @@ const EG=[
   {n:'Otros',         c:'#94A3B8',i:[{l:'Rubro personalizado',e:false},{l:'Otros gastos',e:false}]},
 ];
 
-let EC=0;EG.forEach(g=>EC+=g.i.length);
-const GSI=(()=>{let s=[],i=0;EG.forEach(g=>{s.push(i);i+=g.i.length});return s;})();
+// Cada rubro tiene su casilla fija (k) en los arreglos guardados. Los rubros
+// nuevos llevan k propio al final, así no se corren los datos ya guardados.
+let EC=0;
+(()=>{let n=0;EG.forEach(g=>g.i.forEach(it=>{if(it.k===undefined)it.k=n++;EC++;}));})();
+const KG={};EG.forEach((g,gi)=>g.i.forEach((it,ii)=>{KG[it.k]={g:gi,ii};}));
 
 // ── INITIAL DATA (from Excel) ─────────────────────────────────────────────
 const ED={
@@ -601,6 +604,26 @@ function removeMov(data,year,m,id){
   return true;
 }
 
+// Las facturas de Vanti que se confirmaron en "Energía eléctrica" antes de que
+// existiera el rubro Gas pasan a Gas. Se quita de Energía lo que la factura
+// sumó (y vuelve lo que hubiera reemplazado) y se suma en Gas. Solo toca esos
+// registros; una vez movidos ya no cumplen la condición, así que no se repite.
+function vantiAGas(data){
+  normalizeData(data);
+  const de=catIdx('Energía eléctrica'),a=catIdx('Gas');
+  let ch=false;
+  const fix=ms=>{for(let m=0;m<12;m++){const mo=ms[m];
+    mo.mov.forEach(x=>{
+      if(!x||x.t!=='gas'||+x.i!==de||!/^fac/.test(String(x.id))||!/vanti/i.test(String(x.n||'')))return;
+      mo.gas[de]=Math.max(0,(+mo.gas[de]||0)-(+x.v||0))+(+x.r||0);
+      mo.gas[a]=(+mo.gas[a]||0)+(+x.v||0);
+      x.i=a;delete x.r;ch=true;
+    });}};
+  fix(data.months);
+  Object.values(data.years).forEach(y=>fix(y.months));
+  return ch;
+}
+
 // Gastos que más se repiten (misma categoría y misma nota), de los dos.
 // Mira todos los años guardados, solo los últimos `days` días. Devuelve
 // [{i,n,v,c,last}] con la nota y el monto de la vez más reciente.
@@ -628,7 +651,7 @@ function freqMovs(data,now,max,days){
 // ── VARIOS GASTOS DE UNA (texto tipo WhatsApp) ────────────────────────────
 // "carne 25000, pañales 21.000, taxi 15 mil" -> [{n:'Carne',v:25000},...]
 function normTxt(s){return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s+/g,' ').trim();}
-function catIdx(label){let k=0;for(const g of EG)for(const it of g.i){if(it.l===label)return k;k++;}return -1;}
+function catIdx(label){for(const g of EG)for(const it of g.i)if(it.l===label)return it.k;return -1;}
 const MULT={k:1e3,mil:1e3,miles:1e3,luca:1e3,lucas:1e3,barra:1e3,barras:1e3,
   millon:1e6,millones:1e6,palo:1e6,palos:1e6};
 // Número suelto, con o sin puntos/comas: 25000, 25.000, 25,000, 1.500.000, 1,5, 2.5
@@ -734,6 +757,7 @@ const CAT_KW=[
   ['Entretenimiento (cine, paseos, etc.)',['cine','paseo','parque','piscina','concierto','boleta','juguete','cerveza','trago','fiesta','bolos','teatro','salida']],
   ['Internet',['internet','wifi']],
   ['Energía eléctrica',['luz','energia','enel','codensa']],
+  ['Gas',['gas','gas natural','recibo del gas','vanti','pipeta','cilindro']],
   ['Agua / Administración',['administracion','acueducto','recibo agua','recibo del agua']],
   ['Alquiler de vivienda',['arriendo','alquiler']],
   ['Gastos bancarios',['cuota de manejo','comision','4x1000','4 x mil','gmf','banco']],
@@ -807,7 +831,7 @@ function loadD(){
       for(let m=0;m<12;m++)D.months[m]=ED[m]?JSON.parse(JSON.stringify(ED[m])):emptyM();
     }
   }catch(e){D={year:new Date().getFullYear(),ai:0,months:{},years:{}};}
-  normalizeD();
+  normalizeD();vantiAGas(D);
 }
 
 // silent: no mostrar el aviso. localOnly: guardar solo en este dispositivo
@@ -845,7 +869,7 @@ function cm(m){
 }
 function acc(upto){let a=+D.ai||0;for(let m=0;m<=upto;m++)a+=cm(m).sal;return a;}
 function annual(){let ti=0,tg=0,td=0;for(let m=0;m<12;m++){const c=cm(m);ti+=c.ti;tg+=c.tg;td+=c.td;}return{ti,tg,td,sal:ti-tg-td};}
-function groupTotal(m,gi){const si=GSI[gi];return EG[gi].i.reduce((s,_,ii)=>s+(+D.months[m].gas[si+ii]||0),0);}
+function groupTotal(m,gi){return EG[gi].i.reduce((s,it)=>s+(+D.months[m].gas[it.k]||0),0);}
 
 function sfGF(p){
   if(p>=40)return{c:'#EF4444',l:'Rojo 🔴',m:'Sobreendeudado. Las cuotas superan el 40% del ingreso.'};
@@ -984,8 +1008,7 @@ function renderMV(m,el){
 
   let eH='';
   EG.forEach((g,gi)=>{
-    const si=GSI[gi];
-    const gt=g.i.reduce((s,_,ii)=>s+(+d.gas[si+ii]||0),0);
+    const gt=g.i.reduce((s,it)=>s+(+d.gas[it.k]||0),0);
     const pct=c.ti>0&&gt>0?` · ${fPct(gt/c.ti*100)}`:'';
     const isCol=!!COL[gi];
     eH+=`<div class="gh" onclick="toggleGroup(${gi})">
@@ -996,7 +1019,7 @@ function renderMV(m,el){
     </div>
     <div id="gi-${gi}" style="display:${isCol?'none':'block'}">`;
     g.i.forEach((item,ii)=>{
-      const idx=si+ii;const v=+d.gas[idx]||0;
+      const idx=item.k;const v=+d.gas[idx]||0;
       eH+=`<div class="fr"><label class="${item.e?'ess':''}">${item.l}${fx('gas',idx)}</label>
         <input type="number" min="0" step="1000" value="${v||''}" placeholder="0" class="${v>0?'nz':''}"
           onchange="upd(${m},'gas',${idx},this.value)" oninput="this.className=parseFloat(this.value)>0?'nz':''"></div>`;
@@ -1059,7 +1082,7 @@ function movH(m){
 }
 function esc(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function catLabel(t,i){
-  if(t==='gas'){for(let g=0;g<EG.length;g++)if(i>=GSI[g]&&i<GSI[g]+EG[g].i.length)return EG[g].i[i-GSI[g]].l;}
+  if(t==='gas'){const p=KG[i];if(p)return EG[p.g].i[p.ii].l;}
   if(t==='deu')return DL[i]||'Deuda';
   if(t==='ing')return IL[i]||'Ingreso';
   return'Gasto';
@@ -1098,8 +1121,7 @@ function upd(m,type,idx,val){
   const sg=document.getElementById(`sg-${m}`);if(sg)sg.innerHTML=scH(c,aS);
   const sf=document.getElementById(`sf-${m}`);if(sf)sf.innerHTML=sfH(sfGF(c.pd),sfID(c.pav),c);
   if(type==='gas'){
-    let gi=-1;
-    for(let g=0;g<EG.length;g++){if(idx>=GSI[g]&&idx<GSI[g]+EG[g].i.length){gi=g;break;}}
+    const gi=KG[idx]?KG[idx].g:-1;
     if(gi>=0){
       const gt=groupTotal(m,gi);const pct=c.ti>0&&gt>0?` · ${fPct(gt/c.ti*100)}`:'';
       const el=document.getElementById(`gt-${gi}`);
@@ -1158,10 +1180,9 @@ function renderTV(el){
   // Build expense rows (flat, by group)
   let expRows='';
   EG.forEach((g,gi)=>{
-    const si=GSI[gi];
     expRows+=`<tr><td colspan="15" style="background:#F9FAFB;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:${g.c};padding:5px 12px;border-top:1px solid ${g.c}22">${g.n}</td></tr>`;
     g.i.forEach((item,ii)=>{
-      const idx=si+ii;
+      const idx=item.k;
       const rowVals=Array.from({length:12},(_,m)=>+D.months[m].gas[idx]||0);
       expRows+=`<tr>
         <td title="${item.l}">${item.e?'<span style="color:var(--blue);margin-right:3px">·</span>':''}${item.l}</td>
@@ -1438,9 +1459,9 @@ function renderAnV(el){
 function getDistData(mi){
   const labels=[],vals=[],cols=[];
   EG.forEach((g,gi)=>{
-    const si=GSI[gi];let t=0;
-    if(mi===-1){for(let m=0;m<12;m++)g.i.forEach((_,ii)=>t+=(+D.months[m].gas[si+ii]||0));}
-    else{g.i.forEach((_,ii)=>t+=(+D.months[mi].gas[si+ii]||0));}
+    let t=0;
+    if(mi===-1){for(let m=0;m<12;m++)g.i.forEach(it=>t+=(+D.months[m].gas[it.k]||0));}
+    else{g.i.forEach(it=>t+=(+D.months[mi].gas[it.k]||0));}
     if(t>0){labels.push(g.n);vals.push(t);cols.push(g.c);}
   });
   return{labels,vals,cols};
@@ -1533,7 +1554,7 @@ function renderFV(el){
   let gH='';
   EG.forEach((g,gi)=>{
     gH+=`<div class="gh" style="cursor:default"><span class="ghd" style="background:${g.c}"></span><span class="gn">${g.n}</span></div>`;
-    g.i.forEach((item,ii)=>{gH+=row('gas',GSI[gi]+ii,item.l,item.e?'ess':'');});
+    g.i.forEach(item=>{gH+=row('gas',item.k,item.l,item.e?'ess':'');});
   });
   const nowY=new Date().getFullYear(),nowM=new Date().getMonth();
   const defFrom=+D.year===nowY?nowM:0;
@@ -1581,9 +1602,9 @@ function whenOf(pre){return{y:+document.getElementById(pre+'-year').value,m:+doc
 function openQuick(){
   const now=new Date();
   const cat=document.getElementById('qa-cat');
-  cat.innerHTML=EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.map((it,ii)=>`<option value="${GSI[gi]+ii}">${it.l}</option>`).join('')}</optgroup>`).join('');
+  cat.innerHTML=EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.map(it=>`<option value="${it.k}">${it.l}</option>`).join('')}</optgroup>`).join('');
   const rc=recentCats();
-  const ali=GSI[3]; // Alimentos hogar por defecto
+  const ali=EG[3].i[0].k; // Alimentos hogar por defecto
   cat.value=String(rc.length?rc[0]:ali);
   fillWhen('qa',now.getFullYear(),now.getMonth());
   FREQ=freqMovs(D,Date.now());
@@ -1687,7 +1708,7 @@ function splitMulti(){
 function backMulti(){showMultiStep(1);document.getElementById('qm-text').focus();}
 function addMultiRow(){QM.push({n:'',v:0,i:catIdx('Otros gastos'),sure:false});renderMulti();
   const r=document.querySelectorAll('#qm-rows .qm-row');r[r.length-1].querySelector('.qm-n').focus();}
-function catOpts(sel){return EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.map((it,ii)=>{const k=GSI[gi]+ii;return`<option value="${k}" ${k===sel?'selected':''}>${it.l}</option>`;}).join('')}</optgroup>`).join('');}
+function catOpts(sel){return EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.map(it=>{const k=it.k;return`<option value="${k}" ${k===sel?'selected':''}>${it.l}</option>`;}).join('')}</optgroup>`).join('');}
 function renderMulti(){
   document.getElementById('qm-rows').innerHTML=QM.map((r,k)=>`<div class="qm-row${r.v>0?'':' bad'}${r.sure?'':' guess'}" data-k="${k}">
     <input class="qm-n" maxlength="80" value="${esc(r.n)}" placeholder="Qué fue" oninput="QM[${k}].n=this.value" aria-label="Descripción">
@@ -1810,6 +1831,16 @@ async function commitMov(apply,okMsg){
   }
 }
 
+// Guarda en la nube el cambio de vantiAGas, sobre lo que haya allá en ese momento
+function subirVantiAGas(){
+  fsDb.runTransaction(async tx=>{
+    const s=await tx.get(BUDGET_DOC);
+    if(!s.exists)return;
+    const data=s.data();
+    if(vantiAGas(data))tx.set(BUDGET_DOC,data);
+  }).catch(e=>{console.error('Vanti a Gas:',e);});
+}
+
 // ── FACTURAS DESDE GMAIL ───────────────────────────────────────────────────
 // El script de Gmail escribe en budget/facturas → items:{g<idCorreo>:{prov,rubro,v,due,y,m,st,...}}.
 // st: 'pend' por confirmar · 'ok' confirmada · 'no' descartada · 'cero' factura en $0.
@@ -1849,7 +1880,8 @@ function factH(){
   if(!list.length)return'';
   const nowY=new Date().getFullYear();
   const rows=list.map(x=>{
-    const i=catIdx(x.rubro)>=0?catIdx(x.rubro):catIdx('Otros gastos');
+    const rb=/vanti/i.test(String(x.prov||''))&&x.rubro==='Energía eléctrica'?'Gas':x.rubro; // script viejo
+    const i=catIdx(rb)>=0?catIdx(rb):catIdx('Otros gastos');
     const y=+x.y||nowY,m=(+x.m>=0&&+x.m<12)?+x.m:new Date().getMonth();
     const ys=[...new Set([y,nowY-1,nowY,nowY+1,+D.year])].filter(z=>z>2000).sort((a,b)=>b-a);
     const sub=[x.due?`vence ${fDue(x.due)}`:'sin fecha límite',x.v>0?'':'escribe el monto (no venía en el correo)'].filter(Boolean).join(' · ');
@@ -2084,6 +2116,7 @@ fsAuth.onAuthStateChanged(user=>{
         normalizeD();
         const pend=getPend();
         if(pend.length)applyPend(D,pend); // gastos de este dispositivo que la nube aún no tiene
+        if(vantiAGas(D))subirVantiAGas();
         if(firstSnapshot&&!viewTouched)V=defaultView();
         saveD(true,true); // solo local: no reenviar a la nube lo que acaba de llegar
         renderSB();renderC();
