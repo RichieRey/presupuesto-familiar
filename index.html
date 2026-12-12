@@ -1066,18 +1066,19 @@ function renderMV(m,el){
 function movH(m){
   const list=(D.months[m].mov||[]).slice().reverse();
   if(!list.length)return'';
-  const tot=list.reduce((a,x)=>a+(+x.v||0),0);
+  const tot=list.reduce((a,x)=>a+(x.t==='gas'?(+x.v||0):0),0);
+  const hayIng=list.some(x=>x.t==='ing');
   const rows=list.map(x=>{
     const dt=x.at?new Date(x.at):null;
     const f=dt&&!isNaN(dt)?dt.toLocaleDateString('es-CO',{day:'2-digit',month:'short'}):'';
     const sub=[f,x.by,x.n].filter(Boolean).map(esc).join(' · ');
     const del=/^[a-z0-9]+$/.test(x.id||'')?`<button class="mv-x" onclick="delMov(${m},'${x.id}')" title="Quitar">✕</button>`:'';
     return`<div class="mv-row"><div class="mv-main"><div class="mv-l">${esc(catLabel(x.t,x.i))}</div><div class="mv-s">${sub}</div></div>
-      <div class="mv-v">${fCOP(x.v)}</div>${del}</div>`;
+      <div class="mv-v"${x.t==='ing'?' style="color:var(--green,#16A34A)"':''}>${x.t==='ing'?'+ ':''}${fCOP(x.v)}</div>${del}</div>`;
   }).join('');
   return`<div class="card" style="margin-top:13px">
-    <div class="ct"><span class="dot" style="background:#1D4ED8"></span>Gastos rápidos del mes
-      <span style="margin-left:auto;font-size:11px">${list.length} · ${fCOP(tot)}</span></div>
+    <div class="ct"><span class="dot" style="background:#1D4ED8"></span>${hayIng?'Anotado en el mes':'Gastos rápidos del mes'}
+      <span style="margin-left:auto;font-size:11px">${list.length} · ${hayIng?'gastos ':''}${fCOP(tot)}</span></div>
     ${rows}</div>`;
 }
 function esc(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -1745,10 +1746,10 @@ function saveMulti(){
   QM=[];
 }
 function delMov(m,id){
-  if(!confirm('¿Quitar este gasto rápido? Se resta del mes.'))return;
+  if(!confirm('¿Quitar este registro? Se resta del mes.'))return;
   const y=+D.year;
   setPend(getPend().filter(p=>p.mov.id!==id));
-  commitMov(data=>removeMov(data,y,m,id),'Gasto quitado');
+  commitMov(data=>removeMov(data,y,m,id),'Quitado del mes');
 }
 // ── GASTOS PENDIENTES DE SUBIR ─────────────────────────────────────────────
 // Al abrir la app desde WhatsApp o el acceso directo, Firebase tarda un momento
@@ -1843,13 +1844,14 @@ function subirVantiAGas(){
 
 // ── FACTURAS DESDE GMAIL ───────────────────────────────────────────────────
 // El script de Gmail escribe en budget/facturas → items:{g<idCorreo>:{prov,rubro,v,due,y,m,st,...}}.
+// La nómina llega igual con id n<idCorreo>, tipo:'ing' y rubro = nombre del ingreso.
 // st: 'pend' por confirmar · 'ok' confirmada · 'no' descartada · 'cero' factura en $0.
 // Al confirmar se anota como un gasto (mov) con id fac<idCorreo>: si se confirma dos
 // veces en el mismo mes, addMov no la suma dos veces.
 let FACT={},FACT_ERR='';
 function factPend(){
   return Object.keys(FACT).map(k=>Object.assign({},FACT[k],{id:k}))
-    .filter(x=>x&&x.st==='pend'&&/^g[a-z0-9]+$/i.test(x.id))
+    .filter(x=>x&&x.st==='pend'&&/^[gn][a-z0-9]+$/i.test(x.id))
     .sort((a,b)=>String(a.due||a.recibido||'').localeCompare(String(b.due||b.recibido||'')));
 }
 function factChanged(){
@@ -1859,17 +1861,20 @@ function factChanged(){
   const n=factPend().length;
   let seen=null;try{seen=sessionStorage.getItem('pf_fact_seen');}catch(e){}
   if(n&&V!=='fixed'&&seen!==String(n)){
-    toast(`🧾 ${n} ${n===1?'factura':'facturas'} por confirmar en Gastos fijos`);
+    toast(`🧾 ${n} por confirmar en Gastos fijos (llegaron a tu Gmail)`);
     try{sessionStorage.setItem('pf_fact_seen',String(n));}catch(e){}
   }
 }
 // Valor del rubro en un mes y su valor fijo, sin crear años que no existen
-function cellOf(y,m,i){
-  if(+D.year===+y)return{cur:+D.months[m].gas[i]||0,fix:+D.fixed.gas[i]||0};
+function cellOf(y,m,i,t){
+  t=t||'gas';
+  if(+D.year===+y)return{cur:+D.months[m][t][i]||0,fix:+D.fixed[t][i]||0};
   const yy=D.years&&D.years[String(y)];
   const mo=yy&&yy.months&&yy.months[m];
-  return{cur:mo&&Array.isArray(mo.gas)?+mo.gas[i]||0:0,fix:yy&&yy.fixed&&Array.isArray(yy.fixed.gas)?+yy.fixed.gas[i]||0:0};
+  return{cur:mo&&Array.isArray(mo[t])?+mo[t][i]||0:0,fix:yy&&yy.fixed&&Array.isArray(yy.fixed[t])?+yy.fixed[t][i]||0:0};
 }
+const factT=x=>x&&x.tipo==='ing'?'ing':'gas';
+function ingOpts(sel){return IL.map((l,k)=>`<option value="${k}" ${k===sel?'selected':''}>${l}</option>`).join('');}
 function fDue(iso){
   const d=iso?new Date(iso+'T12:00:00'):null;
   return d&&!isNaN(d)?d.toLocaleDateString('es-CO',{day:'numeric',month:'short',year:'numeric'}):'';
@@ -1880,46 +1885,50 @@ function factH(){
   if(!list.length)return'';
   const nowY=new Date().getFullYear();
   const rows=list.map(x=>{
+    const t=factT(x);
     const rb=/vanti/i.test(String(x.prov||''))&&x.rubro==='Energía eléctrica'?'Gas':x.rubro; // script viejo
-    const i=catIdx(rb)>=0?catIdx(rb):catIdx('Otros gastos');
+    const i=t==='ing'?Math.max(0,IL.indexOf(x.rubro)):(catIdx(rb)>=0?catIdx(rb):catIdx('Otros gastos'));
     const y=+x.y||nowY,m=(+x.m>=0&&+x.m<12)?+x.m:new Date().getMonth();
     const ys=[...new Set([y,nowY-1,nowY,nowY+1,+D.year])].filter(z=>z>2000).sort((a,b)=>b-a);
-    const sub=[x.due?`vence ${fDue(x.due)}`:'sin fecha límite',x.v>0?'':'escribe el monto (no venía en el correo)'].filter(Boolean).join(' · ');
-    return`<div class="fc-row" data-id="${esc(x.id)}">
-      <div class="fc-h"><b>🧾 ${esc(x.prov||'Factura')}</b><span>${esc(sub)}</span></div>
+    const sub=(t==='ing'
+      ?[x.pago?`pago ${fDue(x.pago)}`:'',x.v>0?'':'escribe el neto (no lo pude leer)',x.aparte>0?'sin las horas extras, van aparte':'']
+      :[x.due?`vence ${fDue(x.due)}`:'sin fecha límite',x.v>0?'':'escribe el monto (no venía en el correo)']).filter(Boolean).join(' · ');
+    return`<div class="fc-row" data-id="${esc(x.id)}" data-t="${t}">
+      <div class="fc-h"><b>${t==='ing'?'💰':'🧾'} ${esc(x.prov||'Factura')}</b><span>${esc(sub)}</span></div>
       <div class="fc-f">
         <input class="fc-v" inputmode="numeric" value="${x.v>0?'$ '+(+x.v).toLocaleString('es-CO'):''}" placeholder="$ monto" aria-label="Monto" oninput="fmtAmt(this);this.classList.remove('bad')">
-        <select class="fc-cat" aria-label="Rubro" onchange="updFact('${esc(x.id)}')">${catOpts(i)}</select>
+        <select class="fc-cat" aria-label="${t==='ing'?'Ingreso':'Rubro'}" onchange="updFact('${esc(x.id)}')">${t==='ing'?ingOpts(i):catOpts(i)}</select>
         <div class="fc-when">
           <select class="fc-m" aria-label="Mes" onchange="updFact('${esc(x.id)}')">${MN.map((n,k)=>`<option value="${k}" ${k===m?'selected':''}>${n}</option>`).join('')}</select>
           <select class="fc-y" aria-label="Año" onchange="updFact('${esc(x.id)}')">${ys.map(z=>`<option value="${z}" ${z===y?'selected':''}>${z}</option>`).join('')}</select>
         </div>
       </div>
-      <div class="fc-repw">${repH(y,m,i,true)}</div>
+      <div class="fc-repw">${repH(y,m,i,true,false,t)}</div>
       <div class="fc-a">
         <button class="btn btn-g" onclick="descartarFact('${esc(x.id)}')">Descartar</button>
         <button class="btn btn-p" onclick="confirmarFact('${esc(x.id)}')">✓ Confirmar</button>
       </div>
     </div>`;
   }).join('');
-  return`<div class="card fc-card"><div class="ct"><span class="dot" style="background:#F59E0B"></span>Facturas por confirmar · llegaron a tu Gmail
+  return`<div class="card fc-card"><div class="ct"><span class="dot" style="background:#F59E0B"></span>Por confirmar · llegaron a tu Gmail
     <span style="margin-left:auto;font-size:11px">${list.length}</span></div>${rows}</div>`;
 }
 // Si el mes ya tiene un valor en ese rubro: ¿la factura lo reemplaza o se suma?
 // Viene marcado cuando lo que hay es justo el valor fijo (lo puso "Poner fijos").
-function repH(y,m,i,first,checked){
-  const c=cellOf(y,m,i);
+function repH(y,m,i,first,checked,t){
+  t=t||'gas';
+  const c=cellOf(y,m,i,t);
   if(!(c.cur>0))return'';
   const isFix=c.fix>0&&c.cur===c.fix;
   const on=first?isFix:!!checked;
   return`<label class="fc-rep"><input type="checkbox" class="fc-r" ${on?'checked':''}>
-    <span>${MN[m]} ya tiene ${fCOP(c.cur)} en ${esc(catLabel('gas',i))}${isFix?' (el valor fijo)':''}. Marcado: la factura reemplaza ese valor. Sin marcar: se suma.</span></label>`;
+    <span>${MN[m]} ya tiene ${fCOP(c.cur)} en ${esc(catLabel(t,i))}${isFix?' (el valor fijo)':''}. Marcado: ${t==='ing'?'este ingreso':'la factura'} reemplaza ese valor. Sin marcar: se suma.</span></label>`;
 }
 function factRow(id){return[...document.querySelectorAll('#fc-box .fc-row')].find(r=>r.dataset.id===id);}
 function updFact(id){
   const r=factRow(id);if(!r)return;
   const i=+r.querySelector('.fc-cat').value,m=+r.querySelector('.fc-m').value,y=+r.querySelector('.fc-y').value;
-  r.querySelector('.fc-repw').innerHTML=repH(y,m,i,true);
+  r.querySelector('.fc-repw').innerHTML=repH(y,m,i,true,false,r.dataset.t||'gas');
 }
 function markFact(id,st,extra){
   if(FACT[id])FACT[id]=Object.assign({},FACT[id],{st});
@@ -1931,20 +1940,22 @@ function confirmarFact(id){
   const r=factRow(id),x=FACT[id];if(!r||!x)return;
   const inp=r.querySelector('.fc-v');
   const v=parseAmt(inp.value);
-  if(!v){inp.classList.add('bad');inp.focus();toast('Escribe el monto de la factura');return;}
+  const t=factT(x);
+  if(!v){inp.classList.add('bad');inp.focus();toast(t==='ing'?'Escribe el neto de la nómina':'Escribe el monto de la factura');return;}
   const i=+r.querySelector('.fc-cat').value,m=+r.querySelector('.fc-m').value,y=+r.querySelector('.fc-y').value;
   const chk=r.querySelector('.fc-r');
-  const rr=chk&&chk.checked?cellOf(y,m,i).cur:0;
-  const mov={id:'fac'+id.toLowerCase(),t:'gas',i,v,n:String(x.prov||'Factura').slice(0,80),by:whoAmI(),at:new Date().toISOString()};
+  const rr=chk&&chk.checked?cellOf(y,m,i,t).cur:0;
+  const mov={id:'fac'+id.toLowerCase(),t,i,v,n:String(x.prov||'Factura').slice(0,80),by:whoAmI(),at:new Date().toISOString()};
   if(rr>0)mov.r=rr;
   markFact(id,'ok',{y,m,i,v});
   addMovs([{y,m,mov}],`✓ ${mov.n}: ${fCOP(v)} en ${MN[m]}${y!==+D.year?' '+y:''}`);
 }
 function descartarFact(id){
   const x=FACT[id];if(!x)return;
-  if(!confirm(`¿Descartar la factura de ${x.prov||'este proveedor'}? No se suma al presupuesto.`))return;
+  const ing=factT(x)==='ing';
+  if(!confirm(ing?`¿Descartar ${x.prov==='Horas extras'?'las horas extras':'esta nómina'}? No se suma al presupuesto.`:`¿Descartar la factura de ${x.prov||'este proveedor'}? No se suma al presupuesto.`))return;
   markFact(id,'no');
-  toast('Factura descartada');
+  toast(ing?(x.prov==='Horas extras'?'Horas extras descartadas':'Nómina descartada'):'Factura descartada');
 }
 
 // ── EXPORT / IMPORT ────────────────────────────────────────────────────────

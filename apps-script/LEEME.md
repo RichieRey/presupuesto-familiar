@@ -2,7 +2,7 @@
 
 `facturas.gs` corre en tu cuenta de Google (script.google.com). Una vez al día lee
 los correos con la etiqueta **Facturas** y deja cada factura en la app, en
-**Gastos fijos → Facturas por confirmar**. Nada se suma al presupuesto hasta que
+**Gastos fijos → Por confirmar**. Nada se suma al presupuesto hasta que
 la confirmas.
 
 ## Instalar (una sola vez)
@@ -26,6 +26,28 @@ la confirmas.
 La fecha límite sale del XML, del código de barras, del texto ("fecha límite",
 "pago oportuno"...) o, en el PDF, de la primera fecha que cae después del día
 en que llegó el correo.
+
+## Nómina
+
+Los correos con la etiqueta **Nomina** también se leen, sin importar quién los
+mande (sirve si reenvías uno a mano). Del PDF del desprendible saca el neto a
+pagar y la fecha de pago, y lo deja en **Gastos fijos → Por confirmar** como
+ingreso (por defecto "Ingreso #1 (Ricardo)"; al confirmar se puede cambiar).
+
+Como el pago llega cerca del 1 del mes, un pago del 25 en adelante cuenta como
+ingreso del mes siguiente (pagado el 30 de noviembre → diciembre). Si el
+desprendible no trae fecha de pago, se usa el fin del periodo; si tampoco, la
+fecha del correo. Si ya tenías el ingreso fijo en ese mes, la casilla
+"reemplaza ese valor" viene marcada para que no quede doble.
+
+Si el desprendible trae horas extras o recargos, salen aparte como un segundo
+ingreso por confirmar ("Horas extras", en "Otros ingresos") en el mismo mes, y
+al sueldo se le restan; los dos juntos dan el neto a pagar. Si un mes no trae
+extras, solo sale el sueldo.
+
+El nombre de la etiqueta y los ingresos se cambian en `CONFIG` (`ETIQUETA_NOMINA`,
+`NOMINA_INGRESO`, `EXTRAS_INGRESO`; con `EXTRAS_INGRESO: ''` las extras quedan
+dentro del sueldo). No necesita permisos nuevos.
 
 ## Permisos que pide
 

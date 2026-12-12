@@ -16,6 +16,11 @@
  *  4. Si nada de eso funciona, la factura queda con el nombre y sin monto
  *     para que lo escribas al confirmar.
  *
+ * Nómina: los correos con la etiqueta "Nomina" se leen igual (no importa quién
+ * los mande). Del PDF del desprendible saca el neto a pagar y la fecha de pago,
+ * y lo deja en la app como ingreso por confirmar. Como el pago llega cerca del
+ * 1 del mes, un pago del 25 en adelante cuenta como ingreso del mes siguiente.
+ *
  * Permisos: solo lectura de Gmail + escribir en tu Firestore. No borra, no
  * marca ni mueve correos.
  *
@@ -27,6 +32,9 @@
 const CONFIG = {
   PROJECT_ID: 'presupuesto-familiar-bf83b', // proyecto de Firebase de la app
   ETIQUETA: 'Facturas',                    // etiqueta de Gmail a revisar
+  ETIQUETA_NOMINA: 'Nomina',               // etiqueta de Gmail con los desprendibles
+  NOMINA_INGRESO: 'Ingreso #1 (Ricardo)',  // ingreso de la app donde se anota
+  EXTRAS_INGRESO: 'Otros ingresos',        // ahí van las horas extras, aparte del sueldo ('' = no separarlas)
   DIAS: 40,                                // solo correos de los últimos N días
   HORA: 7,                                 // hora del activador diario (0-23)
 };
@@ -47,17 +55,24 @@ const RUBRO_OTROS = 'Otros gastos';
 /** Lo que corre el activador cada día. */
 function revisarFacturas() {
   const items = buscarNuevas_();
-  if (!items.length) { Logger.log('No hay facturas nuevas.'); return; }
+  if (!items.length) { Logger.log('No hay facturas ni nómina nuevas.'); return; }
   guardarItems_(items);
-  items.forEach(it => Logger.log('%s: %s · %s · vence %s · llegó %s%s',
-    it.rev ? 'Corregida' : 'Guardada', it.prov, it.v ? '$' + it.v : 'sin monto', it.due || '?',
-    (it.recibido || '').slice(0, 10), it.st === 'cero' ? ' (en $0, no se muestra)' : it.st === 'dup' ? ' (no es factura, no se muestra)' : ''));
+  items.forEach(it => {
+    if (it.tipo === 'ing') {
+      Logger.log('%s: %s · %s · pago %s · cuenta en %s/%s', it.rev ? 'Corregida' : 'Guardada', it.prov,
+        it.v ? '$' + it.v : 'sin monto', it.pago || '?', it.m + 1, it.y);
+      return;
+    }
+    Logger.log('%s: %s · %s · vence %s · llegó %s%s',
+      it.rev ? 'Corregida' : 'Guardada', it.prov, it.v ? '$' + it.v : 'sin monto', it.due || '?',
+      (it.recibido || '').slice(0, 10), it.st === 'cero' ? ' (en $0, no se muestra)' : it.st === 'dup' ? ' (no es factura, no se muestra)' : '');
+  });
 }
 
 /** Muestra en el registro lo que encontraría, sin guardar nada. */
 function probarSinGuardar() {
   const items = buscarNuevas_();
-  if (!items.length) Logger.log('No hay facturas nuevas.');
+  if (!items.length) Logger.log('No hay facturas ni nómina nuevas.');
   items.forEach(it => Logger.log(JSON.stringify(it)));
 }
 
@@ -74,20 +89,24 @@ function buscarNuevas_() {
   const ya = leerExistentes_();
   const antes = {};
   Object.keys(ya).forEach(k => { antes[k] = deFirestore(ya[k]); });
-  const q = 'label:"' + CONFIG.ETIQUETA + '" newer_than:' + CONFIG.DIAS + 'd';
-  const res = Gmail.Users.Messages.list('me', { q: q, maxResults: 50 });
-  const msgs = (res && res.messages) || [];
   const leidos = [];
-  msgs.forEach(m => {
-    const key = 'g' + m.id;
-    // Ya cargada: solo se vuelve a leer si sigue pendiente, sin monto y sin tocar en la app.
-    if (antes[key] && !reintentar(antes[key])) return;
-    try {
-      const full = Gmail.Users.Messages.get('me', m.id, { format: 'full' });
-      leidos.push(leerCorreo_(full));
-    } catch (e) {
-      Logger.log('No pude leer el correo %s: %s', m.id, e);
-    }
+  [[CONFIG.ETIQUETA, 'g', leerCorreo_], [CONFIG.ETIQUETA_NOMINA, 'n', leerNomina_]].forEach(([etq, pre, leer]) => {
+    if (!etq) return;
+    const q = 'label:"' + etq + '" newer_than:' + CONFIG.DIAS + 'd';
+    let res;
+    try { res = Gmail.Users.Messages.list('me', { q: q, maxResults: 50 }); }
+    catch (e) { Logger.log('No pude buscar la etiqueta %s: %s', etq, e); return; }
+    ((res && res.messages) || []).forEach(m => {
+      const key = pre + m.id;
+      // Ya cargada: solo se vuelve a leer si sigue pendiente, sin monto y sin tocar en la app.
+      if (antes[key] && !reintentar(antes[key])) return;
+      try {
+        const full = Gmail.Users.Messages.get('me', m.id, { format: 'full' });
+        [].concat(leer(full)).forEach(x => leidos.push(x)); // la nómina puede traer dos (sueldo y horas extras)
+      } catch (e) {
+        Logger.log('No pude leer el correo %s: %s', m.id, e);
+      }
+    });
   });
   return cambios(leidos, antes, Utilities_iso_(new Date()));
 }
@@ -119,6 +138,21 @@ function leerCorreo_(msg) {
   return it;
 }
 
+/** Desprendible de nómina: el PDF siempre se abre (el correo no trae el neto). */
+function leerNomina_(msg) {
+  const headers = (msg.payload && msg.payload.headers) || [];
+  const h = n => { const x = headers.find(z => z.name.toLowerCase() === n); return x ? x.value : ''; };
+  const textos = [], pdfs = [];
+  recorrerPartes_(msg.payload, msg.id, textos, null, pdfs);
+  const pdf = pdfs.map(id => {
+    try {
+      const a = Gmail.Users.Messages.Attachments.get('me', msg.id, id);
+      return textoPdf(bytes_(a.data));
+    } catch (e) { Logger.log('No pude leer el PDF de %s: %s', msg.id, e); return ''; }
+  }).join('\n');
+  return partirNomina(armarNomina({ id: msg.id, from: h('from'), fecha: new Date(+msg.internalDate), texto: textos.join('\n'), pdf: pdf }));
+}
+
 function recorrerPartes_(p, msgId, textos, xmls, pdfs) {
   if (!p) return;
   const nombre = (p.filename || '').toLowerCase();
@@ -126,7 +160,7 @@ function recorrerPartes_(p, msgId, textos, xmls, pdfs) {
   if (nombre && p.body && p.body.attachmentId) {
     if ((/\.pdf$/.test(nombre) || mime === 'application/pdf') && (p.body.size || 0) < 15e6) {
       if (pdfs) pdfs.push(p.body.attachmentId);
-    } else if (/\.zip$/.test(nombre) || /\.xml$/.test(nombre)) {
+    } else if (xmls && (/\.zip$/.test(nombre) || /\.xml$/.test(nombre))) {
       const a = Gmail.Users.Messages.Attachments.get('me', msgId, p.body.attachmentId);
       const blob = Utilities.newBlob(bytes_(a.data), 'application/octet-stream', nombre);
       if (/\.zip$/.test(nombre)) {
@@ -259,8 +293,8 @@ function iso_(y, m, d) {
 }
 function unaFecha_(s) {
   let m;
+  if ((m = /(\d{4})([-\/])(\d{1,2})\2(\d{1,2})/.exec(s))) return iso_(m[1], m[3], m[4]);      // 2026-12-15, 2026/12/15
   if ((m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s))) return iso_(m[3], m[2], m[1]);           // 15/12/2026
-  if ((m = /(\d{4})-(\d{2})-(\d{2})/.exec(s))) return iso_(m[1], m[2], m[3]);                 // 2026-12-15
   if ((m = /([a-záé]{3})[a-z]*\.?\s*\/\s*(\d{1,2})\s*\/\s*(\d{4})/i.exec(s)) && MESES_[m[1].toLowerCase()])
     return iso_(m[3], MESES_[m[1].toLowerCase()], m[2]);                                       // DIC/15/2026
   if ((m = /([a-z]{3})[a-z]*\.?\s+(\d{1,2})\s*\/\s*(\d{2,4})/i.exec(s)) && MESES_[m[1].toLowerCase()])
@@ -323,6 +357,150 @@ function armarItem(c) {
   };
 }
 
+// ── NÓMINA ──────────────────────────────────────────────────────────────────
+
+/** Neto a pagar de un desprendible. null si no aparece.
+ *  Si también están el total devengado y las deducciones, se escoge el número
+ *  que cuadra (devengado − deducciones = neto); así sirve aunque los títulos
+ *  vayan en una fila y los valores en la de abajo. */
+function netoNomina(t) {
+  t = String(t || '');
+  const num = /\$?\s*(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)/g;
+  const lista = re => {
+    const m = re.exec(t);
+    if (!m) return [];
+    const ven = t.substr(m.index + m[0].length, 140), out = [];
+    num.lastIndex = 0;
+    let x;
+    while ((x = num.exec(ven)) && out.length < 4) {
+      const antes = ven.slice(0, x.index), luego = ven.slice(x.index + x[0].length);
+      if (/^\s*[\/\-]\s*\d/.test(luego) || /\d\s*[\/\-]\s*$/.test(antes)) continue; // es una fecha
+      const v = numeroCOP(x[1]);
+      if (v >= 1000) out.push(v);
+    }
+    return out;
+  };
+  const ns = lista(/neto\s+(?:a\s+)?(?:pagar|pagado|recibir)|total\s+neto|valor\s+neto|neto\s+del\s+pago|total\s+a\s+pagar|neto\b/i);
+  const dv = lista(/total\s+(?:devengad[oa]s?|devengos|ingresos)/i), dd = lista(/total\s+(?:de\s+)?deducci(?:o|ó)n(?:es)?|total\s+descuentos/i);
+  // Si cuadran dos (neto y deducciones se pueden cambiar), el neto es el mayor.
+  const cuadran = ns.filter(n => dv.some(a => dd.some(b => b > 0 && a - b === n)));
+  if (cuadran.length) return Math.max.apply(null, cuadran);
+  if (!ns.length && dv.length && dd.length && dv[0] > dd[0]) {
+    const r = dv[0] - dd[0];
+    if ((t.match(num) || []).some(s => numeroCOP(s.replace(/^\$?\s*/, '')) === r)) return r;
+  }
+  return ns.length ? ns[0] : null;
+}
+
+/** Fecha en un texto, también en inglés ("December 1, 2026") y con mes y año solos. */
+function fechaNomina_(s) {
+  s = String(s || '');
+  const f = unaFecha_(s);
+  if (f) return f;
+  let m;
+  if ((m = /([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})/i.exec(s)) && MESES_[m[1].toLowerCase()])
+    return iso_(m[3], MESES_[m[1].toLowerCase()], m[2]);
+  return '';
+}
+
+/** Fecha de pago: la escrita en el desprendible, si no el fin del periodo, si no la del correo reenviado. */
+function pagoNomina(pdf, texto) {
+  const buscar = (t, re, l) => { const m = re.exec(t); return m ? fechaNomina_(t.substr(m.index + m[0].length, l)) : ''; };
+  for (const t of [pdf, texto]) {
+    const f = buscar(String(t || ''), /fecha\s+(?:de\s+)?pago|pagado\s+el|fecha\s+de\s+consignaci[oó]n/i, 45);
+    if (f) return f;
+  }
+  for (const t of [pdf, texto]) {
+    const m = /per[ií]odo/i.exec(String(t || ''));
+    if (!m) continue;
+    const ven = String(t).substr(m.index, 120);
+    const fs = [];
+    const re = /\d{1,2}\/\d{1,2}\/\d{4}|\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|\d{1,2}\s+(?:de\s+)?[a-z]{3,}\.?\s+(?:de\s+)?\d{4}/gi;
+    let x;
+    while ((x = re.exec(ven))) { const f = fechaNomina_(x[0]); if (f) fs.push(f); }
+    if (fs.length) return fs[fs.length - 1];
+    const mm = /([a-z]{3,})\s+(?:de\s+)?(\d{4})/i.exec(ven.slice(7));
+    if (mm && MESES_[mm[1].slice(0, 3).toLowerCase()]) {
+      const mes = MESES_[mm[1].slice(0, 3).toLowerCase()];
+      return iso_(mm[2], mes, new Date(+mm[2], mes, 0).getDate()); // último día de ese mes
+    }
+  }
+  // Reenviado a mano: la fecha del correo original va en el texto ("Enviado: ...").
+  const r = /(?:^|\n)\s*(?:enviado(?:\s+el)?|sent|date|fecha)\s*:\s*([^\n]{5,80})/i.exec(String(texto || ''));
+  return r ? fechaNomina_(r[1]) : '';
+}
+
+/** Mes del presupuesto en que cuenta un pago: del 25 en adelante, el mes siguiente. */
+function mesIngreso(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+  if (!m) return null;
+  let y = +m[1], mes = +m[2] - 1;
+  if (+m[3] >= 25) { mes++; if (mes > 11) { mes = 0; y++; } }
+  return { y: y, m: mes };
+}
+
+/** Arma el ingreso por confirmar. Sin datos del empleador ni del empleado. */
+function armarNomina(c) {
+  const pdf = c.pdf || '';
+  let v = netoNomina(pdf), src = 'pdf', ex = v === null ? 0 : extrasNomina(pdf);
+  if (v === null) { v = netoNomina(c.texto); src = v === null ? '' : 'texto'; ex = v === null ? 0 : extrasNomina(c.texto); }
+  const pago = pagoNomina(pdf, c.texto) || (Utilities_iso_(c.fecha) || '').slice(0, 10);
+  const mi = mesIngreso(pago) || { y: c.fecha.getFullYear(), m: c.fecha.getMonth() };
+  return {
+    id: 'n' + c.id,
+    tipo: 'ing',
+    prov: 'Nómina',
+    rubro: CONFIG.NOMINA_INGRESO,
+    v: v === null ? 0 : v,
+    due: '',
+    pago: pago,
+    y: mi.y,
+    m: mi.m,
+    de: 'nomina',
+    recibido: Utilities_iso_(c.fecha),
+    src: src,
+    extras: ex,
+    st: 'pend',
+    at: Utilities_iso_(new Date()),
+  };
+}
+
+/**
+ * Horas extras y recargos del desprendible: suma de los valores que van después
+ * de cada renglón "Horas extras ..." / "Recargo ...". 0 si no trae.
+ */
+function extrasNomina(t) {
+  t = String(t || '');
+  const rot = /horas?\s+extras?|recargos?\b/gi, num = /\$?\s*(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)(?!\s*%|\d)/g;
+  const pos = [];
+  let m;
+  while ((m = rot.exec(t))) pos.push([m.index, m.index + m[0].length]);
+  let suma = 0;
+  pos.forEach(([ini, fin], k) => {
+    const hasta = Math.min(k + 1 < pos.length ? pos[k + 1][0] : t.length, fin + 140);
+    const ven = t.slice(fin, hasta);
+    num.lastIndex = 0;
+    let x;
+    while ((x = num.exec(ven))) {
+      const luego = ven.slice(x.index + x[0].length);
+      if (/^\s*[\/\-]\s*\d/.test(luego)) continue; // fecha
+      const v = numeroCOP(x[1]);
+      if (v >= 1000) { suma += v; break; }
+    }
+  });
+  return suma;
+}
+
+/** Sueldo y horas extras en dos ingresos: al sueldo se le resta lo de extras (el total sigue siendo el neto). */
+function partirNomina(it) {
+  if (!CONFIG.EXTRAS_INGRESO || !(it.v > 0) || !(it.extras > 0) || it.extras >= it.v) { delete it.extras; return [it]; }
+  const ex = it.extras;
+  delete it.extras;
+  const sueldo = Object.assign({}, it, { v: it.v - ex, aparte: ex });
+  const extras = Object.assign({}, it, { id: it.id + 'x', prov: 'Horas extras', rubro: CONFIG.EXTRAS_INGRESO, v: ex });
+  return [sueldo, extras];
+}
+
 /**
  * Código de barras de pago de servicios públicos (estándar GS1 que usan las
  * empresas en Colombia). Debajo de las barras va algo como
@@ -343,7 +521,7 @@ function primeraFechaDespues(t, desde) {
   if (!t || !desde || typeof desde.getTime !== 'function' || isNaN(desde.getTime())) return '';
   const ini = Utilities_iso_(desde).slice(0, 10);
   const fin = Utilities_iso_(new Date(desde.getTime() + 60 * 864e5)).slice(0, 10);
-  const re = /\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:de\s+)?[a-z]{3}[a-z]*\.?\s+(?:de\s+)?\d{4}/gi;
+  const re = /\d{1,2}\/\d{1,2}\/\d{4}|\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|\d{1,2}\s+(?:de\s+)?[a-z]{3}[a-z]*\.?\s+(?:de\s+)?\d{4}/gi;
   let m, mejor = '';
   while ((m = re.exec(t))) {
     const f = unaFecha_(m[0]);
@@ -354,9 +532,10 @@ function primeraFechaDespues(t, desde) {
 
 // ── LEER EL TEXTO DE UN PDF ─────────────────────────────────────────────────
 // Apps Script no trae cómo abrir PDFs, así que esto saca el texto a mano:
-// descomprime las partes de texto del PDF (formato "Flate") y junta lo que va
-// entre paréntesis. Sirve para PDFs con texto (los que genera la empresa), no
-// para PDFs escaneados.
+// descomprime las partes del PDF (formato "Flate"), sigue lo que se escribe en
+// la página (Tj, TJ) y, si la letra trae su tabla de caracteres (ToUnicode),
+// la usa para traducir el texto. Sirve para PDFs con texto (los que genera la
+// empresa), no para PDFs escaneados.
 
 /** Texto de un PDF (bytes con o sin signo). '' si no se puede. */
 function textoPdf(bytes) {
@@ -365,56 +544,181 @@ function textoPdf(bytes) {
   let s = '';
   for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
   if (s.slice(0, 5) !== '%PDF-') return '';
-  const partes = [];
+  const paginas = [], cmaps = {};
   const re = /stream\r?\n/g;
   let m, total = 0;
   while ((m = re.exec(s))) {
     if (s.slice(m.index - 3, m.index) === 'end') continue;
-    const dic = s.slice(Math.max(0, s.lastIndexOf('obj', m.index)), m.index);
-    if (dic.indexOf('/FlateDecode') < 0) continue;
-    if (/\/Subtype|\/Length[123]|\/DecodeParms|\/Type\s*\/(XObject|ObjStm|XRef|Metadata|EmbeddedFile|Font)/.test(dic)) continue;
+    const ini = Math.max(0, s.lastIndexOf('obj', m.index));
+    const dic = s.slice(ini, m.index);
     const fin = s.indexOf('endstream', m.index + m[0].length);
     if (fin < 0) break;
+    re.lastIndex = fin + 9;
+    const num = (/(\d+)\s+\d+\s+$/.exec(s.slice(Math.max(0, ini - 20), ini)) || [])[1];
+    if (dic.indexOf('/FlateDecode') < 0) {
+      // Tabla de caracteres guardada sin comprimir (así la deja wkhtmltopdf, el de Siigo)
+      if (dic.indexOf('/Filter') < 0 && num) {
+        const crudo = s.slice(m.index + m[0].length, fin);
+        if (crudo.indexOf('begincmap') >= 0) { const cm = leerCMap_(crudo); if (cm) cmaps[num] = cm; }
+      }
+      continue;
+    }
+    if (/\/Subtype|\/Length[123]|\/DecodeParms|\/Type\s*\/(XObject|ObjStm|XRef|Metadata|EmbeddedFile|Font)/.test(dic)) continue;
     try {
       const datos = inflar_(u, m.index + m[0].length + 2, fin); // +2: cabecera zlib
       total += datos.length;
       if (total > 5e6) break;
       let c = '';
       for (let i = 0; i < datos.length; i += 8192) c += String.fromCharCode.apply(null, datos.slice(i, i + 8192));
-      // Solo lo que está entre BT y ET (bloques de texto); las imágenes pegadas (BI…EI) se quitan antes.
-      c = c.replace(/\bBI\b[\s\S]*?\bID\s[\s\S]*?\sEI\b/g, ' ');
-      const bt = /\bBT\b([\s\S]*?)\bET\b/g;
-      let b;
-      while ((b = bt.exec(c))) partes.push(literalesPdf(b[1]));
+      if (c.indexOf('begincmap') >= 0) { const cm = leerCMap_(c); if (cm && num) cmaps[num] = cm; continue; }
+      if (c.indexOf('BT') < 0) continue;
+      paginas.push(c.replace(/\bBI\b[\s\S]*?\bID\s[\s\S]*?\sEI\b/g, ' ')); // sin imágenes pegadas
     } catch (e) { /* esa parte no se pudo, se sigue con las demás */ }
-    re.lastIndex = fin + 9;
   }
-  return partes.join('\n');
+  const letras = letrasPdf_(s, cmaps);
+  const todas = Object.keys(cmaps).map(k => cmaps[k]);
+  return paginas.map(c => textoPagina_(c, letras, todas)).join('\n');
 }
 
-/** Junta los textos (...) de una parte del PDF, una línea por texto. */
-function literalesPdf(c) {
-  const out = [];
-  let i = 0;
-  while ((i = c.indexOf('(', i)) >= 0) {
-    let n = 1, j = i + 1, t = '';
-    while (j < c.length && n > 0) {
-      const ch = c[j];
-      if (ch === '\\') {
-        const x = c[j + 1];
-        if (/[0-7]/.test(x)) { const o = /^[0-7]{1,3}/.exec(c.slice(j + 1))[0]; t += String.fromCharCode(parseInt(o, 8)); j += 1 + o.length; continue; }
-        const esc = { n: '\n', r: '', t: ' ', b: '', f: '', '\n': '', '\r': '' };
-        t += x in esc ? esc[x] : x;
-        j += 2; continue;
-      }
-      if (ch === '(') n++;
-      else if (ch === ')' && --n === 0) break;
-      t += ch; j++;
-    }
-    out.push(t);
-    i = j + 1;
+/** Nombre de letra en la página (/F1) → su tabla de caracteres, cuando se puede saber. */
+function letrasPdf_(s, cmaps) {
+  const deObj = {};
+  s.split('endobj').forEach(o => {
+    const n = /(\d+)\s+\d+\s+obj/.exec(o), t = /\/ToUnicode\s+(\d+)\s+\d+\s+R/.exec(o);
+    if (n && t && cmaps[t[1]]) deObj[n[1]] = cmaps[t[1]];
+  });
+  const out = {};
+  const re = /\/Font\s*<<([^>]*)>>/g;
+  let m;
+  while ((m = re.exec(s))) {
+    const r = /\/([^\s\/<>\[\]()]+)\s+(\d+)\s+\d+\s+R/g;
+    let x;
+    while ((x = r.exec(m[1]))) if (deObj[x[2]] && !out[x[1]]) out[x[1]] = deObj[x[2]];
   }
-  return out.join('\n');
+  return out;
+}
+
+/** Tabla ToUnicode: { n: bytes por carácter, map: { 'hex': 'texto' } }. */
+function leerCMap_(t) {
+  const map = {};
+  let n = 0;
+  const uni = h => { let r = ''; for (let i = 0; i + 4 <= h.length; i += 4) r += String.fromCharCode(parseInt(h.substr(i, 4), 16)); return h.length < 4 ? String.fromCharCode(parseInt(h, 16)) : r; };
+  const hx = (v, l) => v.toString(16).padStart(l, '0');
+  let m;
+  const bc = /beginbfchar([\s\S]*?)endbfchar/g;
+  while ((m = bc.exec(t))) {
+    const r = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]*)>/g; let x;
+    while ((x = r.exec(m[1]))) { map[x[1].toLowerCase()] = uni(x[2]); n = x[1].length / 2; }
+  }
+  const br = /beginbfrange([\s\S]*?)endbfrange/g;
+  while ((m = br.exec(t))) {
+    const r = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*(<[0-9a-fA-F]*>|\[[^\]]*\])/g; let x;
+    while ((x = r.exec(m[1]))) {
+      const a = parseInt(x[1], 16), z = parseInt(x[2], 16), l = x[1].length;
+      n = l / 2;
+      if (x[3][0] === '[') {
+        const vs = x[3].match(/<[0-9a-fA-F]*>/g) || [];
+        for (let k = a; k <= z && k - a < vs.length; k++) map[hx(k, l)] = uni(vs[k - a].slice(1, -1));
+      } else {
+        const base = x[3].slice(1, -1), pre = base.slice(0, -4), b0 = parseInt(base.slice(-4) || '0', 16);
+        for (let k = a; k <= z && k - a < 5000; k++) map[hx(k, l)] = uni(pre + hx(b0 + k - a, 4));
+      }
+    }
+  }
+  return n ? { n: n, map: map } : null;
+}
+
+/** Traduce los bytes de un texto con la tabla de su letra; sin tabla queda igual. */
+function decodificar_(b, cm, todas) {
+  const con = c => {
+    let out = '', ok = 0, tot = 0;
+    for (let i = 0; i + c.n <= b.length; i += c.n) {
+      let h = '';
+      for (let k = 0; k < c.n; k++) h += (b.charCodeAt(i + k) & 255).toString(16).padStart(2, '0');
+      tot++;
+      if (h in c.map) { out += c.map[h]; ok++; }
+    }
+    return { t: out, r: tot ? ok / tot : 0 };
+  };
+  if (cm) { const r = con(cm); if (r.r >= 0.5) return r.t; }
+  // Letra desconocida: si el texto no se ve como texto normal, se prueba con las tablas que haya.
+  if (!cm && todas.length && /[\x00-\x08\x0e-\x1f]/.test(b)) {
+    let mejor = null;
+    todas.forEach(c => { const r = con(c); if (r.r >= 0.9 && (!mejor || r.r > mejor.r)) mejor = r; });
+    if (mejor) return mejor.t;
+  }
+  return b;
+}
+
+/** Texto de una parte de página: una línea por cada vez que se escribe (Tj, TJ, ', "). */
+function textoPagina_(c, letras, todas) {
+  const lineas = [];
+  let cur = '', enArr = false, cm = null, nombre = '', i = 0, sep = false, nums = [];
+  const L = c.length;
+  const corta = () => { if (cur) lineas.push(cur); cur = ''; sep = false; };
+  // Texto seguido: dos Tj sin moverse en medio son piezas aparte (sep); un Td solo
+  // horizontal es la misma línea (wkhtmltopdf, el de Siigo, pone letra por letra así).
+  const pegar = t => { if (sep) corta(); cur += t; };
+  while (i < L) {
+    const ch = c[i];
+    if (ch === '(') {
+      let n = 1, j = i + 1, t = '';
+      while (j < L && n > 0) {
+        const x = c[j];
+        if (x === '\\') {
+          const y = c[j + 1];
+          if (/[0-7]/.test(y)) { const o = /^[0-7]{1,3}/.exec(c.slice(j + 1, j + 4))[0]; t += String.fromCharCode(parseInt(o, 8)); j += 1 + o.length; continue; }
+          const esc = { n: '\n', r: '', t: ' ', b: '', f: '', '\n': '', '\r': '' };
+          t += y in esc ? esc[y] : y;
+          j += 2; continue;
+        }
+        if (x === '(') n++;
+        else if (x === ')' && --n === 0) break;
+        t += x; j++;
+      }
+      pegar(decodificar_(t, cm, todas));
+      i = j + 1; continue;
+    }
+    if (ch === '<') {
+      if (c[i + 1] === '<') { i += 2; continue; }
+      const f = c.indexOf('>', i);
+      if (f < 0) break;
+      const h = c.slice(i + 1, f).replace(/[^0-9a-fA-F]/g, '');
+      let t = '';
+      for (let k = 0; k + 1 < h.length; k += 2) t += String.fromCharCode(parseInt(h.substr(k, 2), 16));
+      pegar(decodificar_(t, cm, todas));
+      i = f + 1; continue;
+    }
+    if (ch === '>') { i++; continue; }
+    if (ch === '[') { enArr = true; i++; continue; }
+    if (ch === ']') { enArr = false; i++; continue; }
+    if (ch === '/') { const m = /^\/[^\s\/\[\]()<>{}%]*/.exec(c.slice(i, i + 80)); nombre = m[0].slice(1); i += m[0].length; continue; }
+    if (ch === '%') { const f = c.indexOf('\n', i); i = f < 0 ? L : f + 1; continue; }
+    if (/[-+.\d]/.test(ch)) {
+      const m = /^[-+]?\d*\.?\d+/.exec(c.slice(i, i + 24));
+      if (m) {
+        if (enArr && parseFloat(m[0]) < -250 && cur && !/\s$/.test(cur)) cur += ' ';
+        if (!enArr) { nums.push(parseFloat(m[0])); if (nums.length > 6) nums.shift(); }
+        i += m[0].length; continue;
+      }
+      i++; continue;
+    }
+    if (/[A-Za-z'"*]/.test(ch)) {
+      const op = /^[A-Za-z'"*0-9]+/.exec(c.slice(i, i + 8))[0];
+      i += op.length;
+      if (enArr) continue;
+      const ty = nums.length >= 2 ? nums[nums.length - 1] : 1;
+      nums = [];
+      if (op === 'Tf') { cm = letras[nombre] || null; continue; }
+      if (op === 'Tj' || op === 'TJ') { sep = true; continue; }
+      if (op === 'Td' || op === 'TD') { if (ty !== 0) corta(); else sep = false; continue; }
+      if (op === "'" || op === '"' || op === 'ET' || op === 'BT' || op === 'Tm' || op === 'T*') corta();
+      continue;
+    }
+    i++;
+  }
+  corta();
+  return lineas.join('\n');
 }
 
 /** Descomprime datos "deflate" (RFC 1951) de src[ini..fin). Devuelve un arreglo de bytes. */
@@ -532,10 +836,10 @@ function cambios(leidos, antes, ahora) {
   const conDatos = de => leidos.concat(todos).some(o => o && o.de === de && (+o.v > 0 || o.due));
   const out = [];
   leidos.forEach(it => {
-    if (it.st === 'pend' && !it.v && !it.due && it.de && conDatos(it.de)) it.st = 'dup';
+    if (it.tipo !== 'ing' && it.st === 'pend' && !it.v && !it.due && it.de && conDatos(it.de)) it.st = 'dup';
     const a = antes && antes[it.id];
     if (!a) { out.push(it); return; }
-    if (+a.v === +it.v && (a.due || '') === it.due && a.st === it.st) return; // igual que antes
+    if (+a.v === +it.v && (a.due || '') === it.due && a.st === it.st && String(a.m) === String(it.m) && String(a.y) === String(it.y)) return; // igual que antes
     it.at = a.at || it.at;
     it.rev = ahora;
     out.push(it);
