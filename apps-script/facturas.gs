@@ -1103,9 +1103,15 @@ function cuadreNu_(soloMirar, todos) {
       Logger.log('%s: %s gastos por $%s; %s.', nombreMes, String(ext.movs.length), String(suma), estado);
       if (r.aMi) Logger.log('   No cuento %s envíos a tu propio nombre.', String(r.aMi));
       if (r.otros - r.aMi > 0) Logger.log('   No cuento %s movimientos a cajitas, CDT o rendimientos.', String(r.otros - r.aMi));
-      if (r.devueltos) Logger.log('   Quité %s gastos que te reembolsaron.', String(r.devueltos));
-      if (r.cuadra === false) Logger.log('   El extracto cobra aparte 4x1000 y retiros por $%s; diferencia: $%s.',
-        String(Math.round(r.cargos || 0)), String(Math.round(r.sumaSalidas - r.total)));
+      if (r.quitados.length) {
+        Logger.log('   Quité %s compras que te reembolsaron (con su 4x1000):', String(r.quitados.length));
+        r.quitados.forEach(x => Logger.log('     - %s · %s · $%s', x.f, x.d, String(x.v)));
+      }
+      if (r.sinCompra.length) Logger.log('   %s reembolsos de compras de otro mes ($%s): no quité nada.',
+        String(r.sinCompra.length), String(r.sinCompra.reduce((a, x) => a + x.v, 0)));
+      if (r.cuadra === false) Logger.log('   Sin el 4x1000 de cada movimiento ($%s) sumé $%s; diferencia: $%s.',
+        String(Math.round(r.cargosMov)), String(Math.round(r.sumaSalidas - r.cargosMov)),
+        String(Math.round(r.sumaSalidas - r.cargosMov - r.total)));
       ext.movs.slice().sort((p, q2) => q2.v - p.v).slice(0, 5)
         .forEach(x => Logger.log('   %s · %s · $%s · %s', x.f, x.d, String(x.v), x.r));
       if (r.cuadra !== true && !resumenMostrado) {
@@ -1124,6 +1130,7 @@ function cuadreNu_(soloMirar, todos) {
       guardarExtracto_(key, ext);
       n.cambiados++;
       Logger.log('Extracto de Nu de %s corregido: ahora %s gastos por $%s; %s.', nombreMes, String(ext.movs.length), String(suma), estado);
+      r.quitados.forEach(x => Logger.log('   Quité por reembolso: %s · %s · $%s', x.f, x.d, String(x.v)));
       return;
     }
     if (!ext.movs.length) {
@@ -1239,7 +1246,9 @@ const PROPIO_NU_ = /cajita|guardaste|guardado|bolsillo|ahorro programado|rendimi
 
 /**
  * Salidas de dinero del texto del extracto.
- * Devuelve { movs:[{f,d,v,r}], total, sumaSalidas, cuadra, otros }:
+ * Devuelve { movs:[{f,d,v,r}], total, sumaSalidas, cuadra, otros, quitados, sinCompra }:
+ *  quitados: compras que se quitaron porque llegó un "Reembolso realizado" del mismo valor,
+ *  sinCompra: reembolsos cuya compra no está en este extracto (no se quita nada),
  *  total: el total de salidas que trae el extracto (null si no trae),
  *  cuadra: si lo leído suma lo mismo que ese total (null si no se puede saber),
  *  otros: salidas a cajitas propias, rendimientos o envíos a tu propio nombre (no son gasto, no se guardan),
@@ -1250,6 +1259,11 @@ function movsExtractoNu(texto, y, propio) {
   const lineas = String(texto || '').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const movs = [];
   let fecha = '', sec = '', buf = [], totales = [], cargos = [], sumaSalidas = 0, nSal = 0, devuelto = 0, devueltos = 0, otros = 0, aMi = 0, empezo = false, totPend = '';
+  // Cobros de cada movimiento (4x1000, costo del retiro): "Lo que salió" no los incluye
+  let cargosMov = 0, impDevuelto = 0, ultima = null, impPend = null;
+  const quitados = [], sinCompra = [];
+  const impDe = new Map(); // compra -> su 4x1000
+  const esCargoMov = d => /^(impuesto|gmf|4\s*x\s*1000|costos? (?:por|de)|comisi|cuota de manejo)/i.test(d);
   lineas.forEach(l0 => {
     let l = l0;
     const fi = fechaInicioNu_(l, y);
@@ -1287,22 +1301,41 @@ function movsExtractoNu(texto, y, propio) {
     const d = partes.join(' ').replace(/\s+/g, ' ').trim().slice(0, 80);
     let signo = val.signo || sec;
     if (!signo) signo = ENTRADA_NU_.test(d) ? '+' : SALIDA_NU_.test(d) ? '-' : '';
-    // Reembolso o devolución del 4x1000: se quita el último gasto del mismo valor (ya no es gasto)
-    if (signo === '+' && val.v > 0 && /reembols|devoluci|reverso|impuesto|4x1000|gmf/i.test(d)) {
-      const imp = /impuesto|4x1000|gmf/i.test(d);
-      for (let j = movs.length - 1; j >= 0; j--) {
-        if (Math.round(movs[j].v) === Math.round(val.v) && /impuesto|4x1000|gmf/i.test(movs[j].d) === imp) {
-          movs.splice(j, 1); devuelto += val.v; devueltos++; break;
-        }
+    // Reembolso de una compra: se quita esa compra (la última del mismo valor) y, si llega su 4x1000
+    // devuelto justo después, también ese 4x1000. Un 4x1000 devuelto sin su compra no quita nada.
+    if (signo === '+' && val.v > 0 && esCargoMov(d)) {
+      impDevuelto += val.v;
+      if (impPend && Math.round(impPend.v) === Math.round(val.v)) {
+        const j = movs.indexOf(impPend);
+        if (j >= 0) { movs.splice(j, 1); devuelto += val.v; }
       }
+      impPend = null; ultima = null;
       return;
     }
-    if (signo !== '-' || !(val.v > 0)) return;
+    impPend = null;
+    if (signo === '+' && val.v > 0 && /reembols|devoluci|reverso/i.test(d) && !/^(recib|te envi)/i.test(d)) {
+      ultima = null;
+      for (let j = movs.length - 1; j >= 0; j--) {
+        const mj = movs[j];
+        if (Math.round(mj.v) !== Math.round(val.v) || esCargoMov(mj.d) || /^(enviaste|env[ií]o|transfer)/i.test(mj.d)) continue;
+        movs.splice(j, 1); devuelto += val.v; devueltos++;
+        quitados.push({ f: mj.f, d: mj.d, v: mj.v });
+        impPend = impDe.get(mj) || null;
+        return;
+      }
+      sinCompra.push({ f: fecha, v: val.v }); // la compra era de otro mes
+      return;
+    }
+    if (signo !== '-' || !(val.v > 0)) { ultima = null; return; }
     nSal++;
     sumaSalidas += val.v;
-    if (PROPIO_NU_.test(d)) { otros++; return; }
-    if (propio && propio(d)) { otros++; aMi++; return; }
-    movs.push({ f: fecha, d: d || 'Movimiento Nu', v: val.v, r: rubroNu(d) });
+    const cargo = esCargoMov(d);
+    if (cargo) cargosMov += val.v;
+    if (!cargo && PROPIO_NU_.test(d)) { otros++; ultima = null; return; }
+    if (!cargo && propio && propio(d)) { otros++; aMi++; ultima = null; return; }
+    const mv = { f: fecha, d: d || 'Movimiento Nu', v: val.v, r: rubroNu(d) };
+    movs.push(mv);
+    if (cargo) { if (ultima && !impDe.has(ultima)) impDe.set(ultima, mv); ultima = null; } else ultima = mv;
   });
   // El extracto puede traer el total del mes, el de cada día o los dos (y el del mes ya suma los días).
   const c = x => Math.round(x * 100);
@@ -1310,13 +1343,16 @@ function movsExtractoNu(texto, y, propio) {
   // Cada valor del extracto viene con centavos y aquí se redondea a pesos: se acepta esa diferencia.
   const tol = c(0.5 * (nSal + cargos.length + totales.length) + 1);
   const cerca = (a, b) => Math.abs(c(a) - c(b)) <= tol;
-  const iguales = t => [sumaSalidas, sumaSalidas - devuelto].some(su =>
+  // "Lo que salió" = todo lo que salió sin el 4x1000 de cada movimiento (las compras reembolsadas sí cuentan).
+  const sinCargos = sumaSalidas - cargosMov;
+  const iguales = t => cerca(t, sinCargos) || [sumaSalidas, sumaSalidas - devuelto].some(su =>
     cerca(t, su) || (carg > 0 && (cerca(t - carg, su) || cerca(t + carg, su))));
   const cuadra = !totales.length ? null
     : iguales(todos) || cerca(todos, 2 * sumaSalidas) || totales.some(iguales);
   const total = !totales.length ? null : cuadra ? sumaSalidas : Math.max.apply(null, totales);
   return { movs: movs, total: total, sumaSalidas: sumaSalidas, cuadra: cuadra, otros: otros, aMi: aMi,
-    cargos: carg, devueltos: devueltos };
+    cargos: carg, devueltos: devueltos, quitados: quitados, sinCompra: sinCompra, cargosMov: cargosMov,
+    impDevuelto: impDevuelto };
 }
 
 const sinTildesNu_ = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
