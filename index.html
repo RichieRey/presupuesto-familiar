@@ -1571,7 +1571,7 @@ function parseAmt(t){return parseInt(String(t).replace(/\D/g,''),10)||0;}
 function fmtAmt(inp){const v=parseAmt(inp.value);inp.value=v?'$ '+v.toLocaleString('es-CO'):'';}
 function whoAmI(){
   const u=fsAuth.currentUser;
-  if(!u)return'Este dispositivo';
+  if(!u)return localStorage.getItem('pf_who')||'Este dispositivo';
   return(u.displayName||'').split(' ')[0]||(u.email||'').split('@')[0]||'';
 }
 function newId(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8);}
@@ -1603,8 +1603,7 @@ function saveMovNow(i,v,n){
   const rc=[i,...recentCats().filter(x=>x!==i)].slice(0,4);
   localStorage.setItem('pf_recent_cats',JSON.stringify(rc));
   closeQuick();
-  const y=QY;
-  commitMov(data=>addMov(data,y,m,mov),`✓ ${fCOP(v)} en ${catLabel('gas',i)}`);
+  addMovs([{y:QY,m,mov}],`✓ ${fCOP(v)} en ${catLabel('gas',i)}`);
 }
 // ── VARIOS GASTOS DE UNA (pantalla) ───────────────────────────────────────
 let QM=[]; // filas de la vista previa: {n,v,i,sure}
@@ -1679,19 +1678,68 @@ function saveMulti(){
   localStorage.setItem('pf_recent_cats',JSON.stringify(rc.slice(0,4)));
   closeMulti();
   const tot=movs.reduce((s,x)=>s+x.v,0);
-  commitMov(data=>{let ch=false;movs.forEach(x=>{if(addMov(data,y,m,x))ch=true;});return ch;},
-    `✓ ${movs.length} ${movs.length===1?'gasto':'gastos'} · ${fCOP(tot)}`);
+  addMovs(movs.map(mov=>({y,m,mov})),`✓ ${movs.length} ${movs.length===1?'gasto':'gastos'} · ${fCOP(tot)}`);
   QM=[];
 }
 function delMov(m,id){
   if(!confirm('¿Quitar este gasto rápido? Se resta del mes.'))return;
   const y=+D.year;
+  setPend(getPend().filter(p=>p.mov.id!==id));
   commitMov(data=>removeMov(data,y,m,id),'Gasto quitado');
 }
+// ── GASTOS PENDIENTES DE SUBIR ─────────────────────────────────────────────
+// Al abrir la app desde WhatsApp o el acceso directo, Firebase tarda un momento
+// en recuperar la sesión y en traer los datos de la nube. Un gasto anotado en ese
+// rato se guarda primero en esta cola (localStorage) y se vuelve a poner encima
+// de lo que llegue de la nube hasta que la nube lo tenga. addMov ignora un id
+// repetido, así que reaplicar nunca suma dos veces.
+const PEND_KEY='pf_pending_movs';
+function getPend(){try{const a=JSON.parse(localStorage.getItem(PEND_KEY)||'[]');return Array.isArray(a)?a.filter(p=>p&&p.mov&&p.mov.id):[];}catch(e){return[];}}
+function setPend(a){try{if(a.length)localStorage.setItem(PEND_KEY,JSON.stringify(a));else localStorage.removeItem(PEND_KEY);}catch(e){}}
+function applyPend(data,list){let ch=false;list.forEach(p=>{if(addMov(data,p.y,p.m,p.mov))ch=true;});return ch;}
+let authKnown=false;const authWaiters=[];
+function authWait(ms){
+  if(authKnown)return Promise.resolve();
+  return new Promise(r=>{const t=setTimeout(r,ms||8000);authWaiters.push(()=>{clearTimeout(t);r();});});
+}
+async function addMovs(list,okMsg){
+  setPend(getPend().concat(list));
+  applyPend(D,list);saveD(true,true);renderSB();renderC();
+  await authWait();
+  if(!fsAuth.currentUser){toast(okMsg);return;}
+  await flushPend(okMsg);
+}
+let flushing=null;
+async function flushPend(okMsg){
+  if(flushing){try{await flushing;}catch(e){}}
+  const list=getPend();
+  if(!list.length||!fsAuth.currentUser){if(okMsg)toast(okMsg);return;}
+  const who=whoAmI(); // anotado antes de saber quién era: se pone el nombre al subir
+  list.forEach(p=>{if(p.mov.by==='Este dispositivo')p.mov.by=who;});
+  const run=(async()=>{
+    setDriveStatus('syncing');
+    await fsDb.runTransaction(async tx=>{
+      const s=await tx.get(BUDGET_DOC);
+      const data=s.exists?s.data():JSON.parse(JSON.stringify(D));
+      applyPend(data,list);
+      tx.set(BUDGET_DOC,data);
+    });
+    const ids=new Set(list.map(p=>p.mov.id));
+    setPend(getPend().filter(p=>!ids.has(p.mov.id)));
+    setDriveStatus('connected');
+  })();
+  flushing=run;
+  try{await run;if(okMsg)toast(okMsg);}
+  catch(e){console.error(e);setDriveStatus('error','Sin conexión');if(okMsg)toast(okMsg+' (se sube cuando haya conexión)');}
+  finally{if(flushing===run)flushing=null;}
+}
+window.addEventListener('online',()=>{flushPend();});
+
 // Aplica el cambio en este dispositivo y, con sesión iniciada, también en la nube
 // dentro de una transacción: se lee la versión más nueva del documento y se le
 // suma el gasto, así dos personas anotando al tiempo no se borran entre sí.
 async function commitMov(apply,okMsg){
+  await authWait();
   const signed=!!fsAuth.currentUser;
   if(signed&&syncTimer){ // subir antes lo que estaba pendiente de este dispositivo
     clearTimeout(syncTimer);syncTimer=null;
@@ -1861,8 +1909,10 @@ const BUDGET_DOC=fsDb.collection('budget').doc('rgj'); // un solo documento, com
 let syncTimer=null,unsubBudget=null,firstSnapshot=true;
 
 fsAuth.onAuthStateChanged(user=>{
+  authKnown=true;authWaiters.splice(0).forEach(f=>f());
   if(unsubBudget){unsubBudget();unsubBudget=null;}
   if(user){
+    try{const w=(user.displayName||'').split(' ')[0]||(user.email||'').split('@')[0];if(w)localStorage.setItem('pf_who',w);}catch(e){}
     setDriveStatus('syncing');
     firstSnapshot=true;
     unsubBudget=BUDGET_DOC.onSnapshot(snap=>{
@@ -1870,9 +1920,12 @@ fsAuth.onAuthStateChanged(user=>{
       if(snap.exists){
         D=snap.data();
         normalizeD();
+        const pend=getPend();
+        if(pend.length)applyPend(D,pend); // gastos de este dispositivo que la nube aún no tiene
         saveD(true,true); // solo local: no reenviar a la nube lo que acaba de llegar
         renderSB();renderC();
         if(!firstSnapshot)toast('☁️ Actualizado');
+        if(pend.length)flushPend();
       }else if(firstSnapshot){
         // Primera conexión y el documento no existe: sembrar con lo que ya hay en este dispositivo
         BUDGET_DOC.set(D).catch(e=>console.error(e));
