@@ -41,7 +41,7 @@ const CONFIG = {
   ETIQUETA_NOMINA: 'Nomina',               // etiqueta de Gmail con los desprendibles
   NOMINA_INGRESO: 'Ingreso #1 (Ricardo)',  // ingreso de la app donde se anota
   EXTRAS_INGRESO: 'Otros ingresos',        // ahí van las horas extras, aparte del sueldo ('' = no separarlas)
-  REMITENTES: ['coomevaextracto.com'],     // además de la etiqueta, se leen los correos de estos remitentes
+  REMITENTES: ['coomevaextracto.com', 'facturas.tigo.com.co', 'factura.tigo.com.co'], // además de la etiqueta, se leen los correos de estos remitentes
   DIAS: 40,                                // solo correos de los últimos N días
   HORA: 7,                                 // hora del activador diario (0-23)
 };
@@ -55,6 +55,7 @@ const PROVEEDORES = [
   { de: /claro\.com\.co/i,          nombre: 'Claro hogar',          rubro: 'Internet' },
   { de: /epssanitas\.com/i,         nombre: 'Sanitas plan premium', rubro: 'Plan médico y medicamentos' },
   { de: /coomeva/i,                 nombre: 'Coomeva',              rubro: 'Cooperativa' },
+  { de: /factura?s?\.tigo\.com\.co/i, nombre: 'Tigo móvil',           rubro: 'Otros gastos' },
 ];
 const RUBRO_OTROS = 'Otros gastos';
 
@@ -63,8 +64,8 @@ const RUBRO_OTROS = 'Otros gastos';
 /** Lo que corre el activador cada día. */
 function revisarFacturas() {
   const items = buscarNuevas_();
-  if (!items.length) { Logger.log('No hay facturas ni nómina nuevas.'); return; }
-  guardarItems_(items);
+  if (!items.length) Logger.log('No hay facturas ni nómina nuevas.');
+  else guardarItems_(items);
   items.forEach(it => {
     if (it.tipo === 'ing') {
       Logger.log('%s: %s · %s · pago %s · cuenta en %s/%s', it.rev ? 'Corregida' : 'Guardada', it.prov,
@@ -75,6 +76,7 @@ function revisarFacturas() {
       it.rev ? 'Corregida' : 'Guardada', it.prov, it.v ? '$' + it.v : 'sin monto', it.due || '?',
       (it.recibido || '').slice(0, 10), it.st === 'cero' ? ' (en $0, no se muestra)' : it.st === 'dup' ? ' (no es factura, no se muestra)' : '');
   });
+  pasarAKyuby_(false); // si Kyuby falla, el presupuesto ya quedó guardado
 }
 
 /** Muestra en el registro lo que encontraría, sin guardar nada. */
@@ -1022,3 +1024,153 @@ function cambios(leidos, antes, ahora) {
 }
 
 function Utilities_iso_(d) { return d && typeof d.getTime === 'function' && !isNaN(d.getTime()) ? d.toISOString() : ''; }
+
+// ── KYUBY ───────────────────────────────────────────────────────────────────
+// Las mismas facturas pasan a Kyuby (la app de vencimientos), para que el correo
+// se lea una sola vez. Por cada empresa se toma la factura más reciente y se le
+// pone a su servicio en Kyuby el valor y la fecha de pago (si Kyuby no lo tiene,
+// se crea). Queda anotada en gmailImports con el id del correo, igual que cuando
+// se confirmaba a mano en Kyuby, así nada sale dos veces. La nómina nunca va.
+// Escribe en el Firestore de Kyuby con tu propia cuenta (la dueña del proyecto).
+
+const KYUBY = {
+  PROJECT_ID: 'kuyby-11789', // proyecto de Firebase de Kyuby ('' = no pasar nada a Kyuby)
+  HOGAR: '',                 // id del hogar; '' = el único hogar que haya
+};
+
+// Empresa en Kyuby: el nombre de proveedor tiene que ser el mismo que usa Kyuby.
+const KYUBY_PROV = [
+  { de: /claro\.com\.co/i,                  prov: 'Claro',                    nombre: 'Claro Hogar',          tipo: 'servicio' },
+  { de: /grupovanti\.com/i,                 prov: 'Vanti',                    nombre: 'Gas Vanti',            tipo: 'servicio' },
+  { de: /tigo\.com\.co/i,                   prov: 'Tigo',                     nombre: 'Tigo móvil',           tipo: 'servicio' },
+  { de: /enel\.com|codensa/i,               prov: 'Enel',                     nombre: 'Energía Enel',         tipo: 'servicio' },
+  { de: /etb\.com\.co/i,                    prov: 'ETB',                      nombre: 'Internet ETB',         tipo: 'servicio' },
+  { de: /movistar\.com\.co|telefonica\.com/i, prov: 'Movistar',               nombre: 'Movistar',             tipo: 'servicio' },
+  { de: /acueducto\.com\.co/i,              prov: 'Acueducto de Bogotá',      nombre: 'Agua',                 tipo: 'servicio' },
+  { de: /epssanitas\.com/i,                 prov: 'EPS Sanitas Plan Premium', nombre: 'Sanitas Plan Premium', tipo: 'otro' },
+  { de: /coomeva/i,                         prov: 'Coomeva',                  nombre: 'Coomeva',              tipo: 'otro' },
+];
+
+/** Muestra lo que pasaría a Kyuby, sin guardar nada. */
+function probarKyuby() { pasarAKyuby_(true); }
+
+function pasarAKyuby_(soloMirar) {
+  if (!KYUBY.PROJECT_ID) return;
+  try {
+    const ya = leerExistentes_();
+    const facturas = Object.keys(ya).map(k => deFirestore(ya[k]));
+    const hogar = hogarKyuby_();
+    if (!hogar) return;
+    const base = 'households/' + hogar;
+    const items = listarKyuby_(base + '/items').map(d => Object.assign({ id: d.id }, d.data));
+    const hechos = {};
+    listarKyuby_(base + '/gmailImports').forEach(d => { hechos[d.id] = true; });
+    const plan = planKyuby(facturas, items, hechos);
+    plan.log.forEach(l => Logger.log('Kyuby: ' + l));
+    if (!plan.escrituras.length) { if (!plan.log.length) Logger.log('Kyuby: nada nuevo.'); return; }
+    if (soloMirar) { Logger.log('Kyuby (prueba, no se guardó): %s cambios.', plan.escrituras.length); return; }
+    commitKyuby_(plan.escrituras.map(e => escrituraKyuby_(base, e)));
+  } catch (e) {
+    Logger.log('Kyuby: no pude pasar las facturas (%s). El presupuesto sí quedó guardado.', e);
+  }
+}
+
+function urlKyuby_(ruta) {
+  return 'https://firestore.googleapis.com/v1/projects/' + KYUBY.PROJECT_ID + '/databases/(default)/documents' +
+    (ruta ? '/' + ruta : '');
+}
+function pedirKyuby_(url, opts) {
+  opts = opts || {};
+  opts.muteHttpExceptions = true;
+  opts.headers = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Goog-User-Project': KYUBY.PROJECT_ID };
+  const r = UrlFetchApp.fetch(url, opts);
+  if (r.getResponseCode() === 403)
+    throw new Error('sin permiso en el proyecto ' + KYUBY.PROJECT_ID + ': esta cuenta de Google tiene que ser dueña del proyecto de Kyuby en Firebase');
+  if (r.getResponseCode() !== 200) throw new Error('Firestore de Kyuby ' + r.getResponseCode() + ': ' + r.getContentText());
+  return JSON.parse(r.getContentText() || '{}');
+}
+/** Documentos de una colección: [{ id, data }]. */
+function listarKyuby_(ruta) {
+  const out = [];
+  let tok = '';
+  do {
+    const d = pedirKyuby_(urlKyuby_(ruta) + '?pageSize=300' + (tok ? '&pageToken=' + encodeURIComponent(tok) : ''));
+    (d.documents || []).forEach(x => {
+      const data = {};
+      Object.keys(x.fields || {}).forEach(k => { data[k] = deFirestore(x.fields[k]); });
+      out.push({ id: x.name.split('/').pop(), data: data });
+    });
+    tok = d.nextPageToken || '';
+  } while (tok);
+  return out;
+}
+function hogarKyuby_() {
+  if (KYUBY.HOGAR) return KYUBY.HOGAR;
+  const h = listarKyuby_('households');
+  if (h.length === 1) return h[0].id;
+  Logger.log(h.length ? 'Kyuby: hay %s hogares; pon el id del tuyo en KYUBY.HOGAR.' : 'Kyuby: no encontré ningún hogar.', h.length);
+  return '';
+}
+function escrituraKyuby_(base, e) {
+  const fields = {};
+  Object.keys(e.data).forEach(k => { fields[k] = aFirestore(e.data[k]); });
+  const id = e.id || Utilities.getUuid().replace(/-/g, '').slice(0, 20);
+  const w = { update: { name: 'projects/' + KYUBY.PROJECT_ID + '/databases/(default)/documents/' + base + '/' + e.col + '/' + id, fields: fields } };
+  if (e.modo === 'unir') w.updateMask = { fieldPaths: Object.keys(e.data) };
+  if (e.modo === 'nuevo') w.currentDocument = { exists: false };
+  if (e.hora) w.updateTransforms = [{ fieldPath: e.hora, setToServerValue: 'REQUEST_TIME' }];
+  return w;
+}
+function commitKyuby_(writes) {
+  for (let i = 0; i < writes.length; i += 400) {
+    pedirKyuby_(urlKyuby_('') + ':commit', {
+      method: 'post', contentType: 'application/json', payload: JSON.stringify({ writes: writes.slice(i, i + 400) }),
+    });
+  }
+}
+
+/** Qué escribir en Kyuby (función pura). facturas: items de budget/facturas; items: los de Kyuby;
+ *  hechos: { idCorreo: true } de gmailImports. Devuelve { escrituras, log }. */
+function planKyuby(facturas, items, hechos) {
+  const escrituras = [], log = [];
+  const grupos = {};
+  (facturas || []).forEach(f => {
+    if (!f || f.tipo === 'ing' || !/^g/.test(f.id || '')) return; // la nómina no va
+    if (f.st !== 'pend' && f.st !== 'ok') return;                // descartada, en $0 o repetida
+    if (!(+f.v > 0)) return;                                     // sin monto todavía: se pasa cuando lo tenga
+    const p = KYUBY_PROV.find(x => x.de.test(f.de || ''));
+    if (!p) return;
+    (grupos[p.prov] = grupos[p.prov] || { p: p, fs: [] }).fs.push(f);
+  });
+  Object.keys(grupos).forEach(k => {
+    const p = grupos[k].p;
+    const fs = grupos[k].fs.sort((a, b) => String(b.recibido || '').localeCompare(String(a.recibido || '')));
+    const ult = fs[0], idU = ult.id.slice(1);
+    const viejas = fs.slice(1).map(f => f.id.slice(1)).filter(id => !hechos[id]);
+    let anotar = !hechos[idU];
+    if (anotar) {
+      const pv = p.prov.toLowerCase();
+      const it = (items || []).find(x => String(x.proveedor || '').toLowerCase() === pv) ||
+        (items || []).find(x => String(x.name || '').toLowerCase().indexOf(pv) >= 0) || null;
+      if (it) {
+        const data = { amount: +ult.v, proveedor: it.proveedor || p.prov };
+        if (ult.due) data.vencimiento = ult.due;
+        escrituras.push({ col: 'items', id: it.id, modo: 'unir', data: data });
+        log.push(it.name + ': $' + ult.v + (ult.due ? ', vence ' + ult.due : ', la fecha sigue igual'));
+      } else if (ult.due) {
+        escrituras.push({ col: 'items', modo: 'nuevo', hora: 'createdAt', data: {
+          name: p.nombre, tipo: p.tipo, proveedor: p.prov, amount: +ult.v, periodicidad: 'mensual',
+          vencimiento: ult.due, notes: 'Agregado desde Gmail', active: true } });
+        log.push(p.nombre + ' (nuevo): $' + ult.v + ', vence ' + ult.due);
+      } else {
+        anotar = false;
+        log.push(p.nombre + ': no está en Kyuby y la factura no trae fecha de pago. Agrégalo en Kyuby con su fecha y desde la próxima factura se llena solo.');
+      }
+    }
+    if (anotar) escrituras.push({ col: 'gmailImports', id: idU, hora: 'at',
+      data: { status: 'confirmed', proveedor: p.prov, valor: +ult.v, origen: 'script' } });
+    viejas.forEach(id => escrituras.push({ col: 'gmailImports', id: id, hora: 'at',
+      data: { status: 'superseded', proveedor: p.prov, origen: 'script' } }));
+  });
+  return { escrituras: escrituras, log: log };
+}

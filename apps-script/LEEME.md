@@ -65,10 +65,29 @@ El valor queda por confirmar en el rubro **Cooperativa** (Financiero), en el mes
 de la fecha límite (o el mes que dice el asunto). Otro PDF con clave se agrega
 igual, con otra propiedad que empiece por `CLAVE_PDF`.
 
+## Kyuby
+
+Las mismas facturas pasan solas a Kyuby, así el correo se lee una sola vez. Cada
+vez que corre `revisarFacturas`, por cada empresa toma la factura más reciente y
+le pone a ese servicio en Kyuby el valor y la fecha de pago. Si el servicio no
+existe en Kyuby, lo crea (por ejemplo "Agua"). La nómina nunca va a Kyuby.
+
+- Una factura sin monto todavía no pasa; pasa cuando el script logre leerlo.
+- Las que descartes en el presupuesto, las de $0 y las repetidas no pasan.
+- Tigo no trae fecha de pago en el correo: si ya está en Kyuby se le cambia solo
+  el valor; si no está, el registro te dice que lo agregues una vez con su fecha.
+- No pide permisos nuevos. La cuenta de Google del script tiene que ser la dueña
+  del proyecto de Kyuby en Firebase (`KYUBY.PROJECT_ID`). Si tienes más de un
+  hogar en Kyuby, pon el id del tuyo en `KYUBY.HOGAR`.
+- `probarKyuby` muestra en el registro lo que pasaría, sin guardar nada.
+- Si Kyuby falla, el presupuesto igual queda guardado y el registro dice por qué.
+- Para no pasar nada a Kyuby, deja `KYUBY.PROJECT_ID: ''`.
+
 ## Permisos que pide
 
 - Leer Gmail (solo lectura: no borra, no marca, no mueve correos).
-- Ver y editar tu base de Firestore (solo escribe en `budget/facturas`).
+- Ver y editar tu Firestore: escribe en `budget/facturas` del presupuesto y, en
+  Kyuby, en los servicios y en `gmailImports` de tu hogar.
 - Conectarse a servicios externos (para hablar con Firestore).
 - Crear el activador diario.
 
@@ -78,6 +97,9 @@ En `PROVEEDORES` agrega una línea con parte del correo de quien envía, el nomb
 que quieres ver y el rubro de la app (el nombre de fábrica; si le cambias el nombre
 al rubro en la app, igual lo encuentra).
 Si no está en la lista, igual se carga con el nombre del remitente en "Otros gastos".
+Si la empresa no etiqueta sus correos, agrega su dominio en `CONFIG.REMITENTES`
+(así se leen Coomeva y Tigo). Para que también llegue a Kyuby, agrégala en
+`KYUBY_PROV` con el mismo nombre de proveedor que usa Kyuby.
 
 ## Actualizar el script
 
