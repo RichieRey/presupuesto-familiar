@@ -96,6 +96,20 @@ La clave se guarda una vez, como la de Coomeva:
 
 Solo ve lo que pasó por la Cuenta Nu: el efectivo y otras tarjetas no salen.
 
+### Los meses pasados
+
+Para traer de una vez todos los extractos que tengas en el correo, ejecuta
+`cargarExtractosNu` una sola vez (los que ya estaban no se repiten). Luego abre la
+app:
+
+- En un mes donde no anotaste nada a mano (solo fijos y facturas que entraron
+  solas), lo que falta se anota solo, con el rubro sugerido.
+- En un mes donde ya anotaste gastos a mano, sale la tarjeta de cuadre para que
+  decidas tú, así nada se cuenta dos veces. Las tarjetas viejas salen cerradas:
+  toca **Ver uno por uno** para abrirlas.
+
+Lo que se anotó solo se puede corregir o borrar como cualquier gasto.
+
 ## Kyuby
 
 Las mismas facturas pasan solas a Kyuby, así el correo se lee una sola vez. Cada
