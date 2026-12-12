@@ -40,8 +40,14 @@ desprendible no trae fecha de pago, se usa el fin del periodo; si tampoco, la
 fecha del correo. Si ya tenías el ingreso fijo en ese mes, la casilla
 "reemplaza ese valor" viene marcada para que no quede doble.
 
-El nombre de la etiqueta y el ingreso se cambian en `CONFIG` (`ETIQUETA_NOMINA`,
-`NOMINA_INGRESO`). No necesita permisos nuevos.
+Si el desprendible trae horas extras o recargos, salen aparte como un segundo
+ingreso por confirmar ("Horas extras", en "Otros ingresos") en el mismo mes, y
+al sueldo se le restan; los dos juntos dan el neto a pagar. Si un mes no trae
+extras, solo sale el sueldo.
+
+El nombre de la etiqueta y los ingresos se cambian en `CONFIG` (`ETIQUETA_NOMINA`,
+`NOMINA_INGRESO`, `EXTRAS_INGRESO`; con `EXTRAS_INGRESO: ''` las extras quedan
+dentro del sueldo). No necesita permisos nuevos.
 
 ## Permisos que pide
 

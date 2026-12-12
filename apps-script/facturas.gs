@@ -34,6 +34,7 @@ const CONFIG = {
   ETIQUETA: 'Facturas',                    // etiqueta de Gmail a revisar
   ETIQUETA_NOMINA: 'Nomina',               // etiqueta de Gmail con los desprendibles
   NOMINA_INGRESO: 'Ingreso #1 (Ricardo)',  // ingreso de la app donde se anota
+  EXTRAS_INGRESO: 'Otros ingresos',        // ahí van las horas extras, aparte del sueldo ('' = no separarlas)
   DIAS: 40,                                // solo correos de los últimos N días
   HORA: 7,                                 // hora del activador diario (0-23)
 };
@@ -101,7 +102,7 @@ function buscarNuevas_() {
       if (antes[key] && !reintentar(antes[key])) return;
       try {
         const full = Gmail.Users.Messages.get('me', m.id, { format: 'full' });
-        leidos.push(leer(full));
+        [].concat(leer(full)).forEach(x => leidos.push(x)); // la nómina puede traer dos (sueldo y horas extras)
       } catch (e) {
         Logger.log('No pude leer el correo %s: %s', m.id, e);
       }
@@ -149,7 +150,7 @@ function leerNomina_(msg) {
       return textoPdf(bytes_(a.data));
     } catch (e) { Logger.log('No pude leer el PDF de %s: %s', msg.id, e); return ''; }
   }).join('\n');
-  return armarNomina({ id: msg.id, from: h('from'), fecha: new Date(+msg.internalDate), texto: textos.join('\n'), pdf: pdf });
+  return partirNomina(armarNomina({ id: msg.id, from: h('from'), fecha: new Date(+msg.internalDate), texto: textos.join('\n'), pdf: pdf }));
 }
 
 function recorrerPartes_(p, msgId, textos, xmls, pdfs) {
@@ -441,8 +442,8 @@ function mesIngreso(iso) {
 /** Arma el ingreso por confirmar. Sin datos del empleador ni del empleado. */
 function armarNomina(c) {
   const pdf = c.pdf || '';
-  let v = netoNomina(pdf), src = 'pdf';
-  if (v === null) { v = netoNomina(c.texto); src = v === null ? '' : 'texto'; }
+  let v = netoNomina(pdf), src = 'pdf', ex = v === null ? 0 : extrasNomina(pdf);
+  if (v === null) { v = netoNomina(c.texto); src = v === null ? '' : 'texto'; ex = v === null ? 0 : extrasNomina(c.texto); }
   const pago = pagoNomina(pdf, c.texto) || (Utilities_iso_(c.fecha) || '').slice(0, 10);
   const mi = mesIngreso(pago) || { y: c.fecha.getFullYear(), m: c.fecha.getMonth() };
   return {
@@ -458,9 +459,46 @@ function armarNomina(c) {
     de: 'nomina',
     recibido: Utilities_iso_(c.fecha),
     src: src,
+    extras: ex,
     st: 'pend',
     at: Utilities_iso_(new Date()),
   };
+}
+
+/**
+ * Horas extras y recargos del desprendible: suma de los valores que van después
+ * de cada renglón "Horas extras ..." / "Recargo ...". 0 si no trae.
+ */
+function extrasNomina(t) {
+  t = String(t || '');
+  const rot = /horas?\s+extras?|recargos?\b/gi, num = /\$?\s*(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)(?!\s*%|\d)/g;
+  const pos = [];
+  let m;
+  while ((m = rot.exec(t))) pos.push([m.index, m.index + m[0].length]);
+  let suma = 0;
+  pos.forEach(([ini, fin], k) => {
+    const hasta = Math.min(k + 1 < pos.length ? pos[k + 1][0] : t.length, fin + 140);
+    const ven = t.slice(fin, hasta);
+    num.lastIndex = 0;
+    let x;
+    while ((x = num.exec(ven))) {
+      const luego = ven.slice(x.index + x[0].length);
+      if (/^\s*[\/\-]\s*\d/.test(luego)) continue; // fecha
+      const v = numeroCOP(x[1]);
+      if (v >= 1000) { suma += v; break; }
+    }
+  });
+  return suma;
+}
+
+/** Sueldo y horas extras en dos ingresos: al sueldo se le resta lo de extras (el total sigue siendo el neto). */
+function partirNomina(it) {
+  if (!CONFIG.EXTRAS_INGRESO || !(it.v > 0) || !(it.extras > 0) || it.extras >= it.v) { delete it.extras; return [it]; }
+  const ex = it.extras;
+  delete it.extras;
+  const sueldo = Object.assign({}, it, { v: it.v - ex, aparte: ex });
+  const extras = Object.assign({}, it, { id: it.id + 'x', prov: 'Horas extras', rubro: CONFIG.EXTRAS_INGRESO, v: ex });
+  return [sueldo, extras];
 }
 
 /**

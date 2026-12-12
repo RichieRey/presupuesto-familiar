@@ -1891,7 +1891,7 @@ function factH(){
     const y=+x.y||nowY,m=(+x.m>=0&&+x.m<12)?+x.m:new Date().getMonth();
     const ys=[...new Set([y,nowY-1,nowY,nowY+1,+D.year])].filter(z=>z>2000).sort((a,b)=>b-a);
     const sub=(t==='ing'
-      ?[x.pago?`pago ${fDue(x.pago)}`:'',x.v>0?'':'escribe el neto (no lo pude leer)']
+      ?[x.pago?`pago ${fDue(x.pago)}`:'',x.v>0?'':'escribe el neto (no lo pude leer)',x.aparte>0?'sin las horas extras, van aparte':'']
       :[x.due?`vence ${fDue(x.due)}`:'sin fecha límite',x.v>0?'':'escribe el monto (no venía en el correo)']).filter(Boolean).join(' · ');
     return`<div class="fc-row" data-id="${esc(x.id)}" data-t="${t}">
       <div class="fc-h"><b>${t==='ing'?'💰':'🧾'} ${esc(x.prov||'Factura')}</b><span>${esc(sub)}</span></div>
@@ -1922,7 +1922,7 @@ function repH(y,m,i,first,checked,t){
   const isFix=c.fix>0&&c.cur===c.fix;
   const on=first?isFix:!!checked;
   return`<label class="fc-rep"><input type="checkbox" class="fc-r" ${on?'checked':''}>
-    <span>${MN[m]} ya tiene ${fCOP(c.cur)} en ${esc(catLabel(t,i))}${isFix?' (el valor fijo)':''}. Marcado: ${t==='ing'?'la nómina':'la factura'} reemplaza ese valor. Sin marcar: se suma.</span></label>`;
+    <span>${MN[m]} ya tiene ${fCOP(c.cur)} en ${esc(catLabel(t,i))}${isFix?' (el valor fijo)':''}. Marcado: ${t==='ing'?'este ingreso':'la factura'} reemplaza ese valor. Sin marcar: se suma.</span></label>`;
 }
 function factRow(id){return[...document.querySelectorAll('#fc-box .fc-row')].find(r=>r.dataset.id===id);}
 function updFact(id){
@@ -1953,9 +1953,9 @@ function confirmarFact(id){
 function descartarFact(id){
   const x=FACT[id];if(!x)return;
   const ing=factT(x)==='ing';
-  if(!confirm(ing?'¿Descartar esta nómina? No se suma al presupuesto.':`¿Descartar la factura de ${x.prov||'este proveedor'}? No se suma al presupuesto.`))return;
+  if(!confirm(ing?`¿Descartar ${x.prov==='Horas extras'?'las horas extras':'esta nómina'}? No se suma al presupuesto.`:`¿Descartar la factura de ${x.prov||'este proveedor'}? No se suma al presupuesto.`))return;
   markFact(id,'no');
-  toast(ing?'Nómina descartada':'Factura descartada');
+  toast(ing?(x.prov==='Horas extras'?'Horas extras descartadas':'Nómina descartada'):'Factura descartada');
 }
 
 // ── EXPORT / IMPORT ────────────────────────────────────────────────────────
