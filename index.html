@@ -224,6 +224,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 .qa-multi-btn:active{background:#EFF6FF}
 .qa-warn{font-size:12px;line-height:1.4;color:#92400E;background:#FFFBEB;border:1px solid #FCD34D;border-radius:10px;padding:8px 10px}
 .qa-warn button{border:none;background:#B45309;color:#fff;border-radius:7px;padding:3px 9px;font-size:12px;font-weight:600;cursor:pointer;margin-left:4px}
+.qa-when{display:grid;grid-template-columns:1fr 104px;gap:8px}
 /* Varios gastos de una */
 #qm-ov{display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:61;align-items:flex-end;justify-content:center}
 #qm-ov.open{display:flex}
@@ -419,7 +420,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
     <label for="qa-cat">Categoría</label>
     <select id="qa-cat" onchange="markChip()"></select>
     <label for="qa-month">Mes</label>
-    <select id="qa-month" onchange="updQuickSub()"></select>
+    <div class="qa-when"><select id="qa-month" onchange="updQuickSub()"></select><select id="qa-year" onchange="updQuickSub()" aria-label="Año"></select></div>
     <input id="qa-note" class="qa-in" maxlength="80" placeholder="Nota (opcional), ej. D1, droguería">
     <div class="qa-acts">
       <button type="button" class="btn btn-g" onclick="closeQuick()">Cancelar</button>
@@ -444,7 +445,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
       <div id="qm-rows"></div>
       <button type="button" class="qa-multi-btn" onclick="addMultiRow()">+ Agregar otro</button>
       <label for="qm-month">Mes</label>
-      <select id="qm-month" onchange="updMultiSub()"></select>
+      <div class="qa-when"><select id="qm-month" onchange="updMultiSub()"></select><select id="qm-year" onchange="updMultiSub()" aria-label="Año"></select></div>
       <div class="qa-acts">
         <button type="button" class="btn btn-g" onclick="backMulti()">✎ Texto</button>
         <button type="submit" class="btn btn-p" id="qm-save">Anotar</button>
@@ -1529,21 +1530,24 @@ function renderFV(el){
 }
 
 // ── GASTO RÁPIDO (pantalla) ────────────────────────────────────────────────
-let QY=null; // año al que va el gasto (el visible al abrir)
 let FREQ=[]; // gastos frecuentes que se muestran en la hoja abierta
 function recentCats(){try{return(JSON.parse(localStorage.getItem('pf_recent_cats')||'[]')).filter(i=>i>=0&&i<EC).slice(0,4);}catch(e){return[];}}
-function openQuick(){
-  QY=+D.year;
+// Mes y año del gasto: por defecto hoy, aunque en pantalla se esté viendo otro año.
+function fillWhen(pre,y,m){
   const nowY=new Date().getFullYear();
-  let m=0;
-  if(QY===nowY)m=new Date().getMonth();
-  else if(V.startsWith('month-'))m=+V.split('-')[1];
+  const ys=new Set([nowY,nowY-1,+y,+D.year,...Object.keys(D.years||{}).map(Number)].filter(x=>x>2000&&x<3000));
+  document.getElementById(pre+'-year').innerHTML=[...ys].sort((a,b)=>b-a).map(x=>`<option value="${x}" ${x===+y?'selected':''}>${x}</option>`).join('');
+  document.getElementById(pre+'-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===+m?'selected':''}>${n}</option>`).join('');
+}
+function whenOf(pre){return{y:+document.getElementById(pre+'-year').value,m:+document.getElementById(pre+'-month').value};}
+function openQuick(){
+  const now=new Date();
   const cat=document.getElementById('qa-cat');
   cat.innerHTML=EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.map((it,ii)=>`<option value="${GSI[gi]+ii}">${it.l}</option>`).join('')}</optgroup>`).join('');
   const rc=recentCats();
   const ali=GSI[3]; // Alimentos hogar por defecto
   cat.value=String(rc.length?rc[0]:ali);
-  document.getElementById('qa-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===m?'selected':''}>${n} ${QY}</option>`).join('');
+  fillWhen('qa',now.getFullYear(),now.getMonth());
   FREQ=freqMovs(D,Date.now());
   document.getElementById('qa-freq').innerHTML=FREQ.map((f,k)=>{
     const lab=f.n||catLabel('gas',f.i);
@@ -1569,8 +1573,8 @@ function markChip(){
   document.querySelectorAll('#qa-recent .qa-chip').forEach(b=>b.classList.toggle('sel',b.dataset.i===v));
 }
 function updQuickSub(){
-  const m=+document.getElementById('qa-month').value;
-  document.getElementById('qa-sub').textContent=`Se suma a ${MN[m]} ${QY}`;
+  const w=whenOf('qa');
+  document.getElementById('qa-sub').textContent=`Se suma a ${MN[w.m]} ${w.y}`;
 }
 function parseAmt(t){return parseInt(String(t).replace(/\D/g,''),10)||0;}
 function fmtAmt(inp){const v=parseAmt(inp.value);inp.value=v?'$ '+v.toLocaleString('es-CO'):'';}
@@ -1603,28 +1607,22 @@ function editFreq(k){
   a.focus();a.select();
 }
 function saveMovNow(i,v,n){
-  const m=+document.getElementById('qa-month').value;
+  const {y,m}=whenOf('qa');
   const mov={id:newId(),t:'gas',i,v,n,by:whoAmI(),at:new Date().toISOString()};
   const rc=[i,...recentCats().filter(x=>x!==i)].slice(0,4);
   localStorage.setItem('pf_recent_cats',JSON.stringify(rc));
   closeQuick();
-  addMovs([{y:QY,m,mov}],`✓ ${fCOP(v)} en ${catLabel('gas',i)}`);
+  addMovs([{y,m,mov}],`✓ ${fCOP(v)} en ${catLabel('gas',i)}${y!==+D.year?` · ${MN[m]} ${y}`:''}`);
 }
 // ── VARIOS GASTOS DE UNA (pantalla) ───────────────────────────────────────
 let QM=[]; // filas de la vista previa: {n,v,i,sure}
-function defMonth(){
-  const nowY=new Date().getFullYear();
-  if(+D.year===nowY)return new Date().getMonth();
-  if(V.startsWith('month-'))return+V.split('-')[1];
-  return 0;
-}
 function openMulti(text){
   const qa=document.getElementById('qa-ov');
   // si se abre desde la hoja de un gasto, se queda en el mes que estaba elegido
-  const m=qa.classList.contains('open')?+document.getElementById('qa-month').value:defMonth();
+  const now=new Date();
+  const w=qa.classList.contains('open')?whenOf('qa'):{y:now.getFullYear(),m:now.getMonth()};
   qa.classList.remove('open');
-  QY=+D.year;
-  document.getElementById('qm-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===m?'selected':''}>${n} ${QY}</option>`).join('');
+  fillWhen('qm',w.y,w.m);
   updMultiSub();
   updSessWarn();
   document.getElementById('qm-ov').classList.add('open');
@@ -1638,8 +1636,8 @@ function showMultiStep(k){
   document.getElementById('qm-step2').style.display=k===2?'flex':'none';
 }
 function updMultiSub(){
-  const m=+document.getElementById('qm-month').value;
-  document.getElementById('qm-sub').textContent=`Se suman a ${MN[m]} ${QY}`;
+  const w=whenOf('qm');
+  document.getElementById('qm-sub').textContent=`Se suman a ${MN[w.m]} ${w.y}`;
 }
 function splitMulti(){
   const items=splitExpenses(document.getElementById('qm-text').value);
@@ -1676,15 +1674,15 @@ function saveMulti(){
     const r=document.querySelectorAll('#qm-rows .qm-row')[k];if(r)r.querySelector('.qm-v').focus();
     return;
   }
-  const m=+document.getElementById('qm-month').value;
-  const y=QY,by=whoAmI(),at=new Date().toISOString();
+  const {y,m}=whenOf('qm');
+  const by=whoAmI(),at=new Date().toISOString();
   const movs=QM.map(r=>({id:newId(),t:'gas',i:r.i,v:r.v,n:String(r.n||'').trim().slice(0,80),by,at}));
   let rc=recentCats();
   movs.slice().reverse().forEach(x=>{rc=[x.i,...rc.filter(c=>c!==x.i)];});
   localStorage.setItem('pf_recent_cats',JSON.stringify(rc.slice(0,4)));
   closeMulti();
   const tot=movs.reduce((s,x)=>s+x.v,0);
-  addMovs(movs.map(mov=>({y,m,mov})),`✓ ${movs.length} ${movs.length===1?'gasto':'gastos'} · ${fCOP(tot)}`);
+  addMovs(movs.map(mov=>({y,m,mov})),`✓ ${movs.length} ${movs.length===1?'gasto':'gastos'} · ${fCOP(tot)}${y!==+D.year?` en ${MN[m]} ${y}`:''}`);
   QM=[];
 }
 function delMov(m,id){
