@@ -222,6 +222,9 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 .qa-acts .btn{justify-content:center;padding:12px!important;font-size:15px!important}
 .qa-multi-btn{width:100%;padding:9px 10px;border:1px dashed #93C5FD;border-radius:10px;background:#F8FAFC;color:#1D4ED8;font-size:13px;font-weight:600;cursor:pointer;text-align:center}
 .qa-multi-btn:active{background:#EFF6FF}
+.qa-warn{font-size:12px;line-height:1.4;color:#92400E;background:#FFFBEB;border:1px solid #FCD34D;border-radius:10px;padding:8px 10px}
+.qa-warn button{border:none;background:#B45309;color:#fff;border-radius:7px;padding:3px 9px;font-size:12px;font-weight:600;cursor:pointer;margin-left:4px}
+.qa-when{display:grid;grid-template-columns:1fr 104px;gap:8px}
 /* Varios gastos de una */
 #qm-ov{display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:61;align-items:flex-end;justify-content:center}
 #qm-ov.open{display:flex}
@@ -406,6 +409,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   <form id="qa-sheet" onsubmit="saveQuick();return false" autocomplete="off">
     <h3>Anotar gasto</h3>
     <div class="qa-sub" id="qa-sub"></div>
+    <div class="qa-warn" style="display:none">Sin cuenta conectada: se guarda solo en este celular y se sube cuando la conectes. <button type="button" onclick="handleDriveClick()">Conectar</button></div>
     <button type="button" class="qa-multi-btn" onclick="openMulti()">📝 Escribir varios de una, como en WhatsApp</button>
     <div id="qa-freq-wrap" style="display:none;flex-direction:column;gap:6px">
       <label>Frecuentes · un toque y queda anotado</label>
@@ -416,7 +420,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
     <label for="qa-cat">Categoría</label>
     <select id="qa-cat" onchange="markChip()"></select>
     <label for="qa-month">Mes</label>
-    <select id="qa-month" onchange="updQuickSub()"></select>
+    <div class="qa-when"><select id="qa-month" onchange="updQuickSub()"></select><select id="qa-year" onchange="updQuickSub()" aria-label="Año"></select></div>
     <input id="qa-note" class="qa-in" maxlength="80" placeholder="Nota (opcional), ej. D1, droguería">
     <div class="qa-acts">
       <button type="button" class="btn btn-g" onclick="closeQuick()">Cancelar</button>
@@ -428,6 +432,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   <form id="qm-sheet" onsubmit="saveMulti();return false" autocomplete="off">
     <h3>Anotar varios gastos</h3>
     <div class="qa-sub" id="qm-sub"></div>
+    <div class="qa-warn" style="display:none">Sin cuenta conectada: se guarda solo en este celular y se sube cuando la conectes. <button type="button" onclick="handleDriveClick()">Conectar</button></div>
     <div id="qm-step1" style="display:flex;flex-direction:column;gap:10px">
       <textarea id="qm-text" rows="5" placeholder="carne 25000, pañales 21.000&#10;taxi 15 mil&#10;droguería 32k" aria-label="Gastos en texto"></textarea>
       <div class="qm-hint">Separa con comas o en líneas distintas. Sirve 25000, 25.000, 25 mil o 25k.</div>
@@ -440,7 +445,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
       <div id="qm-rows"></div>
       <button type="button" class="qa-multi-btn" onclick="addMultiRow()">+ Agregar otro</button>
       <label for="qm-month">Mes</label>
-      <select id="qm-month" onchange="updMultiSub()"></select>
+      <div class="qa-when"><select id="qm-month" onchange="updMultiSub()"></select><select id="qm-year" onchange="updMultiSub()" aria-label="Año"></select></div>
       <div class="qa-acts">
         <button type="button" class="btn btn-g" onclick="backMulti()">✎ Texto</button>
         <button type="submit" class="btn btn-p" id="qm-save">Anotar</button>
@@ -1525,21 +1530,24 @@ function renderFV(el){
 }
 
 // ── GASTO RÁPIDO (pantalla) ────────────────────────────────────────────────
-let QY=null; // año al que va el gasto (el visible al abrir)
 let FREQ=[]; // gastos frecuentes que se muestran en la hoja abierta
 function recentCats(){try{return(JSON.parse(localStorage.getItem('pf_recent_cats')||'[]')).filter(i=>i>=0&&i<EC).slice(0,4);}catch(e){return[];}}
-function openQuick(){
-  QY=+D.year;
+// Mes y año del gasto: por defecto hoy, aunque en pantalla se esté viendo otro año.
+function fillWhen(pre,y,m){
   const nowY=new Date().getFullYear();
-  let m=0;
-  if(QY===nowY)m=new Date().getMonth();
-  else if(V.startsWith('month-'))m=+V.split('-')[1];
+  const ys=new Set([nowY,nowY-1,+y,+D.year,...Object.keys(D.years||{}).map(Number)].filter(x=>x>2000&&x<3000));
+  document.getElementById(pre+'-year').innerHTML=[...ys].sort((a,b)=>b-a).map(x=>`<option value="${x}" ${x===+y?'selected':''}>${x}</option>`).join('');
+  document.getElementById(pre+'-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===+m?'selected':''}>${n}</option>`).join('');
+}
+function whenOf(pre){return{y:+document.getElementById(pre+'-year').value,m:+document.getElementById(pre+'-month').value};}
+function openQuick(){
+  const now=new Date();
   const cat=document.getElementById('qa-cat');
   cat.innerHTML=EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.map((it,ii)=>`<option value="${GSI[gi]+ii}">${it.l}</option>`).join('')}</optgroup>`).join('');
   const rc=recentCats();
   const ali=GSI[3]; // Alimentos hogar por defecto
   cat.value=String(rc.length?rc[0]:ali);
-  document.getElementById('qa-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===m?'selected':''}>${n} ${QY}</option>`).join('');
+  fillWhen('qa',now.getFullYear(),now.getMonth());
   FREQ=freqMovs(D,Date.now());
   document.getElementById('qa-freq').innerHTML=FREQ.map((f,k)=>{
     const lab=f.n||catLabel('gas',f.i);
@@ -1553,6 +1561,7 @@ function openQuick(){
   document.getElementById('qa-amt').value='';
   document.getElementById('qa-note').value='';
   markChip();updQuickSub();
+  updSessWarn();
   document.getElementById('qa-ov').classList.add('open');
   // Con frecuentes no se abre el teclado de una vez, para que se vean los botones
   if(!FREQ.length)setTimeout(()=>document.getElementById('qa-amt').focus(),50);
@@ -1564,14 +1573,14 @@ function markChip(){
   document.querySelectorAll('#qa-recent .qa-chip').forEach(b=>b.classList.toggle('sel',b.dataset.i===v));
 }
 function updQuickSub(){
-  const m=+document.getElementById('qa-month').value;
-  document.getElementById('qa-sub').textContent=`Se suma a ${MN[m]} ${QY}`;
+  const w=whenOf('qa');
+  document.getElementById('qa-sub').textContent=`Se suma a ${MN[w.m]} ${w.y}`;
 }
 function parseAmt(t){return parseInt(String(t).replace(/\D/g,''),10)||0;}
 function fmtAmt(inp){const v=parseAmt(inp.value);inp.value=v?'$ '+v.toLocaleString('es-CO'):'';}
 function whoAmI(){
   const u=fsAuth.currentUser;
-  if(!u)return'Este dispositivo';
+  if(!u)return localStorage.getItem('pf_who')||'Este dispositivo';
   return(u.displayName||'').split(' ')[0]||(u.email||'').split('@')[0]||'';
 }
 function newId(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8);}
@@ -1598,30 +1607,24 @@ function editFreq(k){
   a.focus();a.select();
 }
 function saveMovNow(i,v,n){
-  const m=+document.getElementById('qa-month').value;
+  const {y,m}=whenOf('qa');
   const mov={id:newId(),t:'gas',i,v,n,by:whoAmI(),at:new Date().toISOString()};
   const rc=[i,...recentCats().filter(x=>x!==i)].slice(0,4);
   localStorage.setItem('pf_recent_cats',JSON.stringify(rc));
   closeQuick();
-  const y=QY;
-  commitMov(data=>addMov(data,y,m,mov),`✓ ${fCOP(v)} en ${catLabel('gas',i)}`);
+  addMovs([{y,m,mov}],`✓ ${fCOP(v)} en ${catLabel('gas',i)}${y!==+D.year?` · ${MN[m]} ${y}`:''}`);
 }
 // ── VARIOS GASTOS DE UNA (pantalla) ───────────────────────────────────────
 let QM=[]; // filas de la vista previa: {n,v,i,sure}
-function defMonth(){
-  const nowY=new Date().getFullYear();
-  if(+D.year===nowY)return new Date().getMonth();
-  if(V.startsWith('month-'))return+V.split('-')[1];
-  return 0;
-}
 function openMulti(text){
   const qa=document.getElementById('qa-ov');
   // si se abre desde la hoja de un gasto, se queda en el mes que estaba elegido
-  const m=qa.classList.contains('open')?+document.getElementById('qa-month').value:defMonth();
+  const now=new Date();
+  const w=qa.classList.contains('open')?whenOf('qa'):{y:now.getFullYear(),m:now.getMonth()};
   qa.classList.remove('open');
-  QY=+D.year;
-  document.getElementById('qm-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===m?'selected':''}>${n} ${QY}</option>`).join('');
+  fillWhen('qm',w.y,w.m);
   updMultiSub();
+  updSessWarn();
   document.getElementById('qm-ov').classList.add('open');
   const ta=document.getElementById('qm-text');
   if(typeof text==='string'&&text.trim()){ta.value=text;splitMulti();}
@@ -1633,8 +1636,8 @@ function showMultiStep(k){
   document.getElementById('qm-step2').style.display=k===2?'flex':'none';
 }
 function updMultiSub(){
-  const m=+document.getElementById('qm-month').value;
-  document.getElementById('qm-sub').textContent=`Se suman a ${MN[m]} ${QY}`;
+  const w=whenOf('qm');
+  document.getElementById('qm-sub').textContent=`Se suman a ${MN[w.m]} ${w.y}`;
 }
 function splitMulti(){
   const items=splitExpenses(document.getElementById('qm-text').value);
@@ -1671,27 +1674,81 @@ function saveMulti(){
     const r=document.querySelectorAll('#qm-rows .qm-row')[k];if(r)r.querySelector('.qm-v').focus();
     return;
   }
-  const m=+document.getElementById('qm-month').value;
-  const y=QY,by=whoAmI(),at=new Date().toISOString();
+  const {y,m}=whenOf('qm');
+  const by=whoAmI(),at=new Date().toISOString();
   const movs=QM.map(r=>({id:newId(),t:'gas',i:r.i,v:r.v,n:String(r.n||'').trim().slice(0,80),by,at}));
   let rc=recentCats();
   movs.slice().reverse().forEach(x=>{rc=[x.i,...rc.filter(c=>c!==x.i)];});
   localStorage.setItem('pf_recent_cats',JSON.stringify(rc.slice(0,4)));
   closeMulti();
   const tot=movs.reduce((s,x)=>s+x.v,0);
-  commitMov(data=>{let ch=false;movs.forEach(x=>{if(addMov(data,y,m,x))ch=true;});return ch;},
-    `✓ ${movs.length} ${movs.length===1?'gasto':'gastos'} · ${fCOP(tot)}`);
+  addMovs(movs.map(mov=>({y,m,mov})),`✓ ${movs.length} ${movs.length===1?'gasto':'gastos'} · ${fCOP(tot)}${y!==+D.year?` en ${MN[m]} ${y}`:''}`);
   QM=[];
 }
 function delMov(m,id){
   if(!confirm('¿Quitar este gasto rápido? Se resta del mes.'))return;
   const y=+D.year;
+  setPend(getPend().filter(p=>p.mov.id!==id));
   commitMov(data=>removeMov(data,y,m,id),'Gasto quitado');
 }
+// ── GASTOS PENDIENTES DE SUBIR ─────────────────────────────────────────────
+// Al abrir la app desde WhatsApp o el acceso directo, Firebase tarda un momento
+// en recuperar la sesión y en traer los datos de la nube. Un gasto anotado en ese
+// rato se guarda primero en esta cola (localStorage) y se vuelve a poner encima
+// de lo que llegue de la nube hasta que la nube lo tenga. addMov ignora un id
+// repetido, así que reaplicar nunca suma dos veces.
+const PEND_KEY='pf_pending_movs';
+function getPend(){try{const a=JSON.parse(localStorage.getItem(PEND_KEY)||'[]');return Array.isArray(a)?a.filter(p=>p&&p.mov&&p.mov.id):[];}catch(e){return[];}}
+function setPend(a){try{if(a.length)localStorage.setItem(PEND_KEY,JSON.stringify(a));else localStorage.removeItem(PEND_KEY);}catch(e){}}
+function applyPend(data,list){let ch=false;list.forEach(p=>{if(addMov(data,p.y,p.m,p.mov))ch=true;});return ch;}
+let authKnown=false;const authWaiters=[];
+// Aviso en las hojas de gasto cuando ya se sabe que no hay cuenta conectada
+function updSessWarn(){
+  const show=authKnown&&!fsAuth.currentUser;
+  document.querySelectorAll('.qa-warn').forEach(e=>e.style.display=show?'block':'none');
+}
+function authWait(ms){
+  if(authKnown)return Promise.resolve();
+  return new Promise(r=>{const t=setTimeout(r,ms||8000);authWaiters.push(()=>{clearTimeout(t);r();});});
+}
+async function addMovs(list,okMsg){
+  setPend(getPend().concat(list));
+  applyPend(D,list);saveD(true,true);renderSB();renderC();
+  await authWait();
+  if(!fsAuth.currentUser){toast(okMsg+' · solo en este celular, conecta tu cuenta para subirlo');return;}
+  await flushPend(okMsg);
+}
+let flushing=null;
+async function flushPend(okMsg){
+  if(flushing){try{await flushing;}catch(e){}}
+  const list=getPend();
+  if(!list.length||!fsAuth.currentUser){if(okMsg)toast(okMsg);return;}
+  const who=whoAmI(); // anotado antes de saber quién era: se pone el nombre al subir
+  list.forEach(p=>{if(p.mov.by==='Este dispositivo')p.mov.by=who;});
+  const run=(async()=>{
+    setDriveStatus('syncing');
+    await fsDb.runTransaction(async tx=>{
+      const s=await tx.get(BUDGET_DOC);
+      const data=s.exists?s.data():JSON.parse(JSON.stringify(D));
+      applyPend(data,list);
+      tx.set(BUDGET_DOC,data);
+    });
+    const ids=new Set(list.map(p=>p.mov.id));
+    setPend(getPend().filter(p=>!ids.has(p.mov.id)));
+    setDriveStatus('connected');
+  })();
+  flushing=run;
+  try{await run;if(okMsg)toast(okMsg);}
+  catch(e){console.error(e);setDriveStatus('error','Sin conexión');if(okMsg)toast(okMsg+' (se sube cuando haya conexión)');}
+  finally{if(flushing===run)flushing=null;}
+}
+window.addEventListener('online',()=>{flushPend();});
+
 // Aplica el cambio en este dispositivo y, con sesión iniciada, también en la nube
 // dentro de una transacción: se lee la versión más nueva del documento y se le
 // suma el gasto, así dos personas anotando al tiempo no se borran entre sí.
 async function commitMov(apply,okMsg){
+  await authWait();
   const signed=!!fsAuth.currentUser;
   if(signed&&syncTimer){ // subir antes lo que estaba pendiente de este dispositivo
     clearTimeout(syncTimer);syncTimer=null;
@@ -1758,7 +1815,7 @@ function importData(ev){
 let TT=null;
 function toast(msg){
   const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');
-  if(TT)clearTimeout(TT);TT=setTimeout(()=>t.classList.remove('show'),2500);
+  if(TT)clearTimeout(TT);TT=setTimeout(()=>t.classList.remove('show'),String(msg).length>45?5000:2500);
 }
 
 // ── THEME ──────────────────────────────────────────────────────────────────
@@ -1861,8 +1918,11 @@ const BUDGET_DOC=fsDb.collection('budget').doc('rgj'); // un solo documento, com
 let syncTimer=null,unsubBudget=null,firstSnapshot=true;
 
 fsAuth.onAuthStateChanged(user=>{
+  authKnown=true;authWaiters.splice(0).forEach(f=>f());
+  updSessWarn();
   if(unsubBudget){unsubBudget();unsubBudget=null;}
   if(user){
+    try{const w=(user.displayName||'').split(' ')[0]||(user.email||'').split('@')[0];if(w)localStorage.setItem('pf_who',w);}catch(e){}
     setDriveStatus('syncing');
     firstSnapshot=true;
     unsubBudget=BUDGET_DOC.onSnapshot(snap=>{
@@ -1870,9 +1930,12 @@ fsAuth.onAuthStateChanged(user=>{
       if(snap.exists){
         D=snap.data();
         normalizeD();
+        const pend=getPend();
+        if(pend.length)applyPend(D,pend); // gastos de este dispositivo que la nube aún no tiene
         saveD(true,true); // solo local: no reenviar a la nube lo que acaba de llegar
         renderSB();renderC();
         if(!firstSnapshot)toast('☁️ Actualizado');
+        if(pend.length)flushPend();
       }else if(firstSnapshot){
         // Primera conexión y el documento no existe: sembrar con lo que ya hay en este dispositivo
         BUDGET_DOC.set(D).catch(e=>console.error(e));
