@@ -218,6 +218,8 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 .fc-rep{display:flex;gap:7px;align-items:flex-start;font-size:12px;color:#92400E;margin-top:7px;line-height:1.35;cursor:pointer}
 .fc-rep input{margin-top:2px}
 .fc-a{display:flex;gap:6px;justify-content:flex-end;margin-top:8px}
+.nu-card{border-color:#E9D5FF;background:#FAF5FF}
+.nu-card .fc-row{border-bottom-color:#E9D5FF}
 @media(max-width:640px){.fc-f{grid-template-columns:1fr}.fc-when{grid-column:auto}}
 
 /* GASTO RÁPIDO */
@@ -977,7 +979,7 @@ function renderSB(){
     const el=document.getElementById(`btn-${k}`);
     if(el)el.className=V===k?'active':'';
   });
-  const nf=factPend().length,bf=document.getElementById('btn-fixed');
+  const nf=factPend().length+cuadreN(),bf=document.getElementById('btn-fixed');
   if(bf)bf.innerHTML=`<span>📌</span>Gastos fijos${nf?`<span class="sb-badge" title="Facturas por confirmar">${nf}</span>`:''}`;
   updateMobYr();
   // Year dropdown options
@@ -1992,10 +1994,10 @@ function factChanged(){
   renderSB();
   const box=document.getElementById('fc-box');
   if(box&&!box.contains(document.activeElement))box.innerHTML=factH();
-  const n=factPend().length;
+  const n=factPend().length+cuadreN();
   let seen=null;try{seen=sessionStorage.getItem('pf_fact_seen');}catch(e){}
   if(n&&V!=='fixed'&&seen!==String(n)){
-    toast(`🧾 ${n} por confirmar en Gastos fijos (llegaron a tu Gmail)`);
+    toast(`🧾 ${n} por confirmar en Gastos fijos`);
     try{sessionStorage.setItem('pf_fact_seen',String(n));}catch(e){}
   }
 }
@@ -2013,7 +2015,8 @@ function fDue(iso){
   const d=iso?new Date(iso+'T12:00:00'):null;
   return d&&!isNaN(d)?d.toLocaleDateString('es-CO',{day:'numeric',month:'short',year:'numeric'}):'';
 }
-function factH(){
+function factH(){return FACT_ERR?factListH():factListH()+cuadreH();}
+function factListH(){
   if(FACT_ERR==='permission-denied')return`<div class="info-bar" style="background:#FEF2F2;border-color:#FECACA;color:#B91C1C">⚠️ <span>No pude leer las facturas que llegan de Gmail: Firestore no da permiso para <strong>budget/facturas</strong>.</span></div>`;
   const list=factPend();
   if(!list.length)return'';
@@ -2090,6 +2093,129 @@ function descartarFact(id){
   if(!confirm(ing?`¿Descartar ${x.prov==='Horas extras'?'las horas extras':'esta nómina'}? No se suma al presupuesto.`:`¿Descartar la factura de ${x.prov||'este proveedor'}? No se suma al presupuesto.`))return;
   markFact(id,'no');
   toast(ing?(x.prov==='Horas extras'?'Horas extras descartadas':'Nómina descartada'):'Factura descartada');
+}
+
+// ── CUADRE CON EL EXTRACTO DE NU ───────────────────────────────────────────
+// El script deja en budget/facturas → extractos:{x<idCorreo>:{y,m,movs:[{f,d,v,r}],hecho:{i<n>:'ok'|'no'}}}
+// las salidas de la Cuenta Nu de un mes. Aquí se comparan con lo anotado y solo
+// queda por confirmar lo que no está. nuRubros:{comercio:casilla} recuerda el
+// rubro que él escogió para cada comercio.
+let EXT={},NURUB={};
+const NU_PROV=/sanitas|coomeva|vanti|enel|codensa|claro|tigo|acueducto|etb|movistar/i;
+function vecinoMes(y,m,d){m+=d;if(m<0){m=11;y--;}if(m>11){m=0;y++;}return{y,m};}
+// Solo lectura: no crea años que no existen
+function mesDe(data,y,m){
+  if(+data.year===+y)return data.months&&data.months[m]||null;
+  const yy=data.years&&data.years[String(y)];
+  return yy&&yy.months&&yy.months[m]||null;
+}
+// Índices de las salidas del extracto que no están anotadas ni decididas.
+function cuadreNu(data,ext,items){
+  if(!data||!ext||!Array.isArray(ext.movs))return[];
+  const y=+ext.y,m=+ext.m,hecho=ext.hecho&&typeof ext.hecho==='object'?ext.hecho:{};
+  const cand=[];
+  [-1,0,1].forEach(d=>{const p=vecinoMes(y,m,d),mo=mesDe(data,p.y,p.m);
+    ((mo&&mo.mov)||[]).forEach(x=>{if(x&&x.t==='gas'&&!/^nu/.test(String(x.id)))cand.push({x,mismo:d===0,at:Date.parse(x.at)});});});
+  const fact=Object.keys(items||{}).map(k=>items[k]).filter(z=>z&&z.tipo!=='ing'&&(z.st==='pend'||z.st==='ok')
+    &&Math.abs((+z.y*12+ +z.m)-(y*12+m))<=1);
+  // Lo que cada rubro del mes tiene aparte de los gastos anotados uno por uno (ej. un valor fijo)
+  const mo=mesDe(data,y,m),gas=mo&&Array.isArray(mo.gas)?mo.gas.slice():[];
+  ((mo&&mo.mov)||[]).forEach(x=>{if(x&&x.t==='gas'&&gas[x.i]!==undefined)gas[x.i]=(+gas[x.i]||0)-(+x.v||0)+(+x.r||0);});
+  const usado=new Set(),usadaF=new Set(),falta=[];
+  ext.movs.forEach((x,idx)=>{
+    if(!x||hecho['i'+idx])return;
+    const v=Math.round(+x.v||0),t=Date.parse((x.f||'')+'T12:00:00');
+    const cerca=c=>c.mismo||(!isNaN(c.at)&&!isNaN(t)&&Math.abs(c.at-t)<=5*864e5);
+    // 1. el mismo valor ya anotado ese mes (o a pocos días)
+    let c=cand.find(c=>!usado.has(c)&&Math.round(+c.x.v)===v&&cerca(c));
+    if(c){usado.add(c);return;}
+    // 2. una factura de la misma empresa que ya entró sola o está por confirmar
+    const pv=(NU_PROV.exec(x.d||'')||[])[0];
+    if(pv){
+      const re=new RegExp(pv==='codensa'?'enel|codensa':pv,'i');
+      c=cand.find(c=>!usado.has(c)&&/^fac/.test(String(c.x.id))&&re.test(String(c.x.n||''))&&cerca(c));
+      if(c){usado.add(c);return;}
+      const f=fact.find(f=>!usadaF.has(f)&&re.test(String(f.prov||'')));
+      if(f){usadaF.add(f);return;}
+    }
+    // 3. una factura por confirmar con el mismo valor
+    const f=fact.find(f=>!usadaF.has(f)&&f.st==='pend'&&Math.round(+f.v)===v);
+    if(f){usadaF.add(f);return;}
+    // 4. un rubro del mes que, sin contar lo anotado uno por uno, vale justo eso (ej. el arriendo fijo)
+    const k=gas.findIndex(g=>v>0&&Math.round(+g)===v);
+    if(k>=0){gas[k]=-1;return;}
+    falta.push(idx);
+  });
+  return falta;
+}
+function cuadreList(){
+  if(!D)return[];
+  return Object.keys(EXT).filter(k=>/^x[a-z0-9]+$/i.test(k)&&EXT[k]&&Array.isArray(EXT[k].movs))
+    .map(k=>({k,e:EXT[k],falta:cuadreNu(D,EXT[k],FACT)})).filter(z=>z.falta.length)
+    .sort((a,b)=>(+a.e.y*12+ +a.e.m)-(+b.e.y*12+ +b.e.m));
+}
+function cuadreN(){try{return cuadreList().reduce((s,z)=>s+z.falta.length,0);}catch(e){console.error(e);return 0;}}
+function nuKey(d){return normTxt(d).replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,40)||'x';}
+function nuRubro(x){
+  const k=+NURUB[nuKey(x.d)];
+  if(Number.isInteger(k)&&KG[k]&&!rubroOff(k))return k;
+  const s=catIdx(x.r);return s>=0?s:catIdx('Otros gastos');
+}
+function cuadreH(){
+  return cuadreList().map(({k,e,falta})=>{
+    const y=+e.y,m=+e.m;
+    const rows=falta.map(idx=>{
+      const x=e.movs[idx];
+      const sub=fDue(x.f);
+      return`<div class="fc-row nu-row" data-k="${esc(k)}" data-i="${idx}">
+      <div class="fc-h"><b>🏦 ${esc(x.d||'Movimiento Nu')}</b><span>${esc(sub)}</span></div>
+      <div class="fc-f">
+        <input class="fc-v" inputmode="numeric" value="${x.v>0?'$ '+(+x.v).toLocaleString('es-CO'):''}" aria-label="Monto" oninput="fmtAmt(this);this.classList.remove('bad')">
+        <select class="fc-cat" aria-label="Rubro">${catOpts(nuRubro(x))}</select>
+      </div>
+      <div class="fc-a">
+        <button class="btn btn-g" onclick="noGastoNu('${esc(k)}',${idx})">No es gasto</button>
+        <button class="btn btn-p" onclick="anotarNu('${esc(k)}',[${idx}])">✓ Anotar</button>
+      </div>
+    </div>`;}).join('');
+    return`<div class="card fc-card nu-card" data-k="${esc(k)}"><div class="ct"><span class="dot" style="background:#820AD1"></span>Cuadre con tu Cuenta Nu · ${MN[m]}${y!==+D.year?' '+y:''}
+      <span style="margin-left:auto;font-size:11px">${falta.length}</span></div>
+      <div style="font-size:12px;color:var(--muted);margin:-2px 0 6px">Salió de tu cuenta y no está anotado en ${MN[m]}. Lo demás del extracto ya cuadra.</div>
+      ${rows}
+      ${falta.length>1?`<div class="fc-a"><button class="btn btn-p" onclick="anotarNu('${esc(k)}',[${falta.join(',')}])">✓ Anotar los ${falta.length}</button></div>`:''}</div>`;
+  }).join('');
+}
+function nuRow(k,idx){return[...document.querySelectorAll('#fc-box .nu-row')].find(r=>r.dataset.k===k&&+r.dataset.i===idx);}
+function marcarNu(k,idxs,st,extra){
+  const e=EXT[k];if(!e)return;
+  e.hecho=Object.assign({},e.hecho||{});
+  const upd=Object.assign({},extra||{});
+  idxs.forEach(i=>{e.hecho['i'+i]=st;upd[`extractos.${k}.hecho.i${i}`]=st;});
+  FACT_DOC.update(upd).catch(err=>{console.error(err);toast('No pude marcar el cuadre en la nube; se intenta de nuevo al reconectar');});
+  factChanged();
+}
+function anotarNu(k,idxs){
+  const e=EXT[k];if(!e)return;
+  const y=+e.y,m=+e.m,by=whoAmI(),list=[],learn={};
+  for(const idx of idxs){
+    const r=nuRow(k,idx),x=e.movs[idx];if(!r||!x)continue;
+    const inp=r.querySelector('.fc-v'),v=parseAmt(inp.value);
+    if(!v){inp.classList.add('bad');inp.focus();toast('Escribe el monto');return;}
+    const i=+r.querySelector('.fc-cat').value;
+    if(i!==nuRubro(x))learn[`nuRubros.${nuKey(x.d)}`]=i;
+    const at=/^\d{4}-\d{2}-\d{2}$/.test(x.f||'')?new Date(x.f+'T12:00:00').toISOString():new Date().toISOString();
+    list.push({y,m,mov:{id:('nu'+k.slice(1)+'x'+idx).toLowerCase(),t:'gas',i,v,n:String(x.d||'Nu').slice(0,80),by,at},idx});
+  }
+  if(!list.length)return;
+  Object.keys(learn).forEach(p=>{NURUB[p.slice(9)]=learn[p];});
+  marcarNu(k,list.map(z=>z.idx),'ok',learn);
+  const tot=list.reduce((s,z)=>s+z.mov.v,0);
+  addMovs(list.map(({y,m,mov})=>({y,m,mov})),list.length===1?`✓ ${list[0].mov.n}: ${fCOP(tot)} en ${MN[m]}`:`✓ ${list.length} gastos de Nu · ${fCOP(tot)} en ${MN[m]}`);
+}
+function noGastoNu(k,idx){
+  const e=EXT[k],x=e&&e.movs[idx];if(!x)return;
+  marcarNu(k,[idx],'no');
+  toast('Listo, no se suma al presupuesto');
 }
 
 // ── EXPORT / IMPORT ────────────────────────────────────────────────────────
@@ -2245,12 +2371,15 @@ fsAuth.onAuthStateChanged(user=>{
   updSessWarn();
   if(unsubBudget){unsubBudget();unsubBudget=null;}
   if(unsubFact){unsubFact();unsubFact=null;}
-  FACT={};FACT_ERR='';
+  FACT={};EXT={};NURUB={};FACT_ERR='';
   if(user){
     unsubFact=FACT_DOC.onSnapshot(s=>{
-      FACT=s.exists&&s.data().items&&typeof s.data().items==='object'?s.data().items:{};
+      const fd=s.exists?s.data()||{}:{};
+      FACT=fd.items&&typeof fd.items==='object'?fd.items:{};
+      EXT=fd.extractos&&typeof fd.extractos==='object'?fd.extractos:{};
+      NURUB=fd.nuRubros&&typeof fd.nuRubros==='object'?fd.nuRubros:{};
       FACT_ERR='';factChanged();
-    },err=>{FACT={};FACT_ERR=err&&err.code||'error';console.error('Facturas:',err);factChanged();});
+    },err=>{FACT={};EXT={};NURUB={};FACT_ERR=err&&err.code||'error';console.error('Facturas:',err);factChanged();});
     try{const w=(user.displayName||'').split(' ')[0]||(user.email||'').split('@')[0];if(w)localStorage.setItem('pf_who',w);}catch(e){}
     setDriveStatus('syncing');
     firstSnapshot=true;

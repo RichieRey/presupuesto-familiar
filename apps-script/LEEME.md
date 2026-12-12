@@ -65,6 +65,37 @@ El valor queda por confirmar en el rubro **Cooperativa** (Financiero), en el mes
 de la fecha límite (o el mes que dice el asunto). Otro PDF con clave se agrega
 igual, con otra propiedad que empiece por `CLAVE_PDF`.
 
+## Cuadre con el extracto de Nu
+
+Nu manda cada mes (hacia el día 6) un correo con el extracto de la Cuenta Nu en
+PDF, con clave: tu número de cédula. El script lo lee solo, una vez, y deja las
+salidas de dinero en la app. Allá, en **Gastos fijos**, la tarjeta morada
+**Cuadre con tu Cuenta Nu** compara cada salida con lo que ya está anotado en ese
+mes y muestra solo lo que falta:
+
+- Ya cuadra (no sale): un gasto anotado con el mismo valor ese mes (o a pocos días
+  si lo anotaste en el mes de al lado), una factura que entró sola de la misma
+  empresa (Sanitas, Coomeva, Vanti...) o que está por confirmar, y un rubro que
+  vale justo eso aparte de lo anotado (por ejemplo el arriendo puesto como fijo).
+- No se cuentan las entradas, lo que mandas a tus cajitas ni los rendimientos.
+- Cada una sale con un rubro sugerido por el comercio. **Anotar** la suma en ese
+  mes; **No es gasto** la quita (por ejemplo una plata que le pasaste a alguien y
+  te devolvió). Si cambias el rubro, la próxima vez ese comercio sale con el tuyo.
+
+La clave se guarda una vez, como la de Coomeva:
+
+1. ⚙️ **Configuración del proyecto** → **Propiedades del script** → **Agregar
+   propiedad del script**.
+2. Propiedad: `CLAVE_PDF_NU` · Valor: tu número de cédula, sin puntos. **Guardar**.
+   (Si la clave de Coomeva ya es tu cédula, no hace falta: el script prueba todas
+   las `CLAVE_PDF…`.)
+3. Ejecuta `probarExtractoNu`: con el último extracto dice cuántas salidas leyó,
+   si cuadran con el total del extracto y muestra las primeras, sin guardar nada.
+   Si dice que no lo leyó bien, copia las líneas que muestra (los números van
+   tapados) y pásaselas a Claude.
+
+Solo ve lo que pasó por la Cuenta Nu: el efectivo y otras tarjetas no salen.
+
 ## Kyuby
 
 Las mismas facturas pasan solas a Kyuby, así el correo se lee una sola vez. Cada
@@ -86,7 +117,8 @@ existe en Kyuby, lo crea (por ejemplo "Agua"). La nómina nunca va a Kyuby.
 ## Permisos que pide
 
 - Leer Gmail (solo lectura: no borra, no marca, no mueve correos).
-- Ver y editar tu Firestore: escribe en `budget/facturas` del presupuesto y, en
+- Ver y editar tu Firestore: escribe en `budget/facturas` del presupuesto (facturas,
+  nómina y extractos de Nu) y, en
   Kyuby, en los servicios y en `gmailImports` de tu hogar.
 - Conectarse a servicios externos (para hablar con Firestore).
 - Crear el activador diario.
