@@ -844,7 +844,21 @@ function fPct(n){return(+n||0).toFixed(1)+'%';}
 function fShort(n){const v=Math.abs(Math.round(+n||0));return(n<0?'-':'')+'$'+(v>=1e6?(v/1e6).toFixed(2)+'M':v>=1e3?(v/1000).toFixed(0)+'K':v.toLocaleString('es-CO'));}
 
 // ── VIEW ──────────────────────────────────────────────────────────────────
-function setView(v){if(v==='fixed'&&V!=='fixed')FXD=null;V=v;renderSB();renderC();if(window.innerWidth<=640)closeSB();}
+function setView(v){if(v==='fixed'&&V!=='fixed')FXD=null;V=v;viewTouched=true;rememberView();renderSB();renderC();if(window.innerWidth<=640)closeSB();}
+// Pantalla al abrir: al recargar vuelve a la que estaba (sessionStorage dura
+// mientras la app siga abierta); al abrirla de nuevo, el mes de hoy.
+let viewTouched=false;
+const VIEWS=['table','annual','analysis','fixed'];
+function validView(v){return typeof v==='string'&&(VIEWS.includes(v)||/^month-(\d|1[01])$/.test(v));}
+function rememberView(){try{sessionStorage.setItem('pf_view',V);}catch(e){}}
+function defaultView(){
+  const now=new Date();
+  return'month-'+(+D.year===now.getFullYear()?now.getMonth():0);
+}
+function initView(){
+  let v=null;try{v=sessionStorage.getItem('pf_view');}catch(e){}
+  if(validView(v)){V=v;viewTouched=true;}else V=defaultView();
+}
 function changeYear(d){switchYear((+D.year||new Date().getFullYear())+d);renderSB();renderC();}
 
 function renderSB(){
@@ -1932,6 +1946,7 @@ fsAuth.onAuthStateChanged(user=>{
         normalizeD();
         const pend=getPend();
         if(pend.length)applyPend(D,pend); // gastos de este dispositivo que la nube aún no tiene
+        if(firstSnapshot&&!viewTouched)V=defaultView();
         saveD(true,true); // solo local: no reenviar a la nube lo que acaba de llegar
         renderSB();renderC();
         if(!firstSnapshot)toast('☁️ Actualizado');
@@ -2019,7 +2034,7 @@ function printView(title){
 }
 
 // ── INIT ───────────────────────────────────────────────────────────────────
-loadD();renderSB();renderC();initTheme();
+loadD();initView();renderSB();renderC();initTheme();
 // Acceso directo "Gasto rápido" del ícono (manifest.json): abre ?gasto=1
 // Compartir desde WhatsApp u otra app (share_target en manifest.json): llega ?text=...
 {
