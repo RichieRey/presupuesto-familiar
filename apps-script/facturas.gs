@@ -292,8 +292,8 @@ function iso_(y, m, d) {
 }
 function unaFecha_(s) {
   let m;
+  if ((m = /(\d{4})([-\/])(\d{1,2})\2(\d{1,2})/.exec(s))) return iso_(m[1], m[3], m[4]);      // 2026-12-15, 2026/12/15
   if ((m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s))) return iso_(m[3], m[2], m[1]);           // 15/12/2026
-  if ((m = /(\d{4})-(\d{2})-(\d{2})/.exec(s))) return iso_(m[1], m[2], m[3]);                 // 2026-12-15
   if ((m = /([a-záé]{3})[a-z]*\.?\s*\/\s*(\d{1,2})\s*\/\s*(\d{4})/i.exec(s)) && MESES_[m[1].toLowerCase()])
     return iso_(m[3], MESES_[m[1].toLowerCase()], m[2]);                                       // DIC/15/2026
   if ((m = /([a-z]{3})[a-z]*\.?\s+(\d{1,2})\s*\/\s*(\d{2,4})/i.exec(s)) && MESES_[m[1].toLowerCase()])
@@ -380,7 +380,7 @@ function netoNomina(t) {
     return out;
   };
   const ns = lista(/neto\s+(?:a\s+)?(?:pagar|pagado|recibir)|total\s+neto|valor\s+neto|neto\s+del\s+pago|total\s+a\s+pagar|neto\b/i);
-  const dv = lista(/total\s+devengad[oa]s?/i), dd = lista(/total\s+(?:de\s+)?deducci(?:o|ó)n(?:es)?|total\s+descuentos/i);
+  const dv = lista(/total\s+(?:devengad[oa]s?|devengos|ingresos)/i), dd = lista(/total\s+(?:de\s+)?deducci(?:o|ó)n(?:es)?|total\s+descuentos/i);
   // Si cuadran dos (neto y deducciones se pueden cambiar), el neto es el mayor.
   const cuadran = ns.filter(n => dv.some(a => dd.some(b => b > 0 && a - b === n)));
   if (cuadran.length) return Math.max.apply(null, cuadran);
@@ -414,7 +414,7 @@ function pagoNomina(pdf, texto) {
     if (!m) continue;
     const ven = String(t).substr(m.index, 120);
     const fs = [];
-    const re = /\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:de\s+)?[a-z]{3,}\.?\s+(?:de\s+)?\d{4}/gi;
+    const re = /\d{1,2}\/\d{1,2}\/\d{4}|\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|\d{1,2}\s+(?:de\s+)?[a-z]{3,}\.?\s+(?:de\s+)?\d{4}/gi;
     let x;
     while ((x = re.exec(ven))) { const f = fechaNomina_(x[0]); if (f) fs.push(f); }
     if (fs.length) return fs[fs.length - 1];
@@ -483,7 +483,7 @@ function primeraFechaDespues(t, desde) {
   if (!t || !desde || typeof desde.getTime !== 'function' || isNaN(desde.getTime())) return '';
   const ini = Utilities_iso_(desde).slice(0, 10);
   const fin = Utilities_iso_(new Date(desde.getTime() + 60 * 864e5)).slice(0, 10);
-  const re = /\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:de\s+)?[a-z]{3}[a-z]*\.?\s+(?:de\s+)?\d{4}/gi;
+  const re = /\d{1,2}\/\d{1,2}\/\d{4}|\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|\d{1,2}\s+(?:de\s+)?[a-z]{3}[a-z]*\.?\s+(?:de\s+)?\d{4}/gi;
   let m, mejor = '';
   while ((m = re.exec(t))) {
     const f = unaFecha_(m[0]);
@@ -516,9 +516,16 @@ function textoPdf(bytes) {
     const fin = s.indexOf('endstream', m.index + m[0].length);
     if (fin < 0) break;
     re.lastIndex = fin + 9;
-    if (dic.indexOf('/FlateDecode') < 0) continue;
-    if (/\/Subtype|\/Length[123]|\/DecodeParms|\/Type\s*\/(XObject|ObjStm|XRef|Metadata|EmbeddedFile|Font)/.test(dic)) continue;
     const num = (/(\d+)\s+\d+\s+$/.exec(s.slice(Math.max(0, ini - 20), ini)) || [])[1];
+    if (dic.indexOf('/FlateDecode') < 0) {
+      // Tabla de caracteres guardada sin comprimir (así la deja wkhtmltopdf, el de Siigo)
+      if (dic.indexOf('/Filter') < 0 && num) {
+        const crudo = s.slice(m.index + m[0].length, fin);
+        if (crudo.indexOf('begincmap') >= 0) { const cm = leerCMap_(crudo); if (cm) cmaps[num] = cm; }
+      }
+      continue;
+    }
+    if (/\/Subtype|\/Length[123]|\/DecodeParms|\/Type\s*\/(XObject|ObjStm|XRef|Metadata|EmbeddedFile|Font)/.test(dic)) continue;
     try {
       const datos = inflar_(u, m.index + m[0].length + 2, fin); // +2: cabecera zlib
       total += datos.length;
@@ -608,8 +615,12 @@ function decodificar_(b, cm, todas) {
 /** Texto de una parte de página: una línea por cada vez que se escribe (Tj, TJ, ', "). */
 function textoPagina_(c, letras, todas) {
   const lineas = [];
-  let cur = '', enArr = false, cm = null, nombre = '', i = 0;
+  let cur = '', enArr = false, cm = null, nombre = '', i = 0, sep = false, nums = [];
   const L = c.length;
+  const corta = () => { if (cur) lineas.push(cur); cur = ''; sep = false; };
+  // Texto seguido: dos Tj sin moverse en medio son piezas aparte (sep); un Td solo
+  // horizontal es la misma línea (wkhtmltopdf, el de Siigo, pone letra por letra así).
+  const pegar = t => { if (sep) corta(); cur += t; };
   while (i < L) {
     const ch = c[i];
     if (ch === '(') {
@@ -627,7 +638,7 @@ function textoPagina_(c, letras, todas) {
         else if (x === ')' && --n === 0) break;
         t += x; j++;
       }
-      cur += decodificar_(t, cm, todas);
+      pegar(decodificar_(t, cm, todas));
       i = j + 1; continue;
     }
     if (ch === '<') {
@@ -637,7 +648,7 @@ function textoPagina_(c, letras, todas) {
       const h = c.slice(i + 1, f).replace(/[^0-9a-fA-F]/g, '');
       let t = '';
       for (let k = 0; k + 1 < h.length; k += 2) t += String.fromCharCode(parseInt(h.substr(k, 2), 16));
-      cur += decodificar_(t, cm, todas);
+      pegar(decodificar_(t, cm, todas));
       i = f + 1; continue;
     }
     if (ch === '>') { i++; continue; }
@@ -649,6 +660,7 @@ function textoPagina_(c, letras, todas) {
       const m = /^[-+]?\d*\.?\d+/.exec(c.slice(i, i + 24));
       if (m) {
         if (enArr && parseFloat(m[0]) < -250 && cur && !/\s$/.test(cur)) cur += ' ';
+        if (!enArr) { nums.push(parseFloat(m[0])); if (nums.length > 6) nums.shift(); }
         i += m[0].length; continue;
       }
       i++; continue;
@@ -657,13 +669,17 @@ function textoPagina_(c, letras, todas) {
       const op = /^[A-Za-z'"*0-9]+/.exec(c.slice(i, i + 8))[0];
       i += op.length;
       if (enArr) continue;
-      if (op === 'Tf') cm = letras[nombre] || null;
-      if (op === 'Tj' || op === 'TJ' || op === "'" || op === '"') { if (cur) lineas.push(cur); }
-      cur = '';
+      const ty = nums.length >= 2 ? nums[nums.length - 1] : 1;
+      nums = [];
+      if (op === 'Tf') { cm = letras[nombre] || null; continue; }
+      if (op === 'Tj' || op === 'TJ') { sep = true; continue; }
+      if (op === 'Td' || op === 'TD') { if (ty !== 0) corta(); else sep = false; continue; }
+      if (op === "'" || op === '"' || op === 'ET' || op === 'BT' || op === 'Tm' || op === 'T*') corta();
       continue;
     }
     i++;
   }
+  corta();
   return lineas.join('\n');
 }
 
