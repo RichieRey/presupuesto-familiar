@@ -194,6 +194,25 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 #toast{position:fixed;bottom:88px;right:20px;background:#1E293B;color:#F1F5F9;padding:8px 15px;border-radius:9px;font-size:12.5px;opacity:0;transition:opacity .3s;z-index:100;pointer-events:none;max-width:calc(100vw - 40px)}
 #toast.show{opacity:1}
 
+/* FACTURAS DESDE GMAIL */
+.sb-badge{margin-left:auto;background:#F59E0B;color:#1E293B;font-size:10.5px;font-weight:700;border-radius:10px;padding:1px 7px;line-height:16px}
+.fc-card{border:1px solid #FDE68A;background:#FFFBEB}
+.fc-row{padding:10px 0;border-bottom:1px solid #FDE68A}
+.fc-row:last-child{border-bottom:none;padding-bottom:0}
+.fc-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:7px}
+.fc-h b{font-size:14px;color:var(--text)}
+.fc-h span{font-size:11.5px;color:var(--muted)}
+.fc-f{display:grid;grid-template-columns:130px 1fr;gap:6px}
+.fc-f input,.fc-f select{padding:7px 9px;border:1px solid var(--border);border-radius:8px;font-size:13px;background:#fff;color:var(--text);min-width:0}
+.fc-f .fc-v{text-align:right;font-weight:700}
+.fc-f .fc-v.bad{border-color:var(--red);background:#FEF2F2}
+.fc-when{grid-column:1 / 3;display:flex;gap:6px}
+.fc-when select{flex:1}
+.fc-rep{display:flex;gap:7px;align-items:flex-start;font-size:12px;color:#92400E;margin-top:7px;line-height:1.35;cursor:pointer}
+.fc-rep input{margin-top:2px}
+.fc-a{display:flex;gap:6px;justify-content:flex-end;margin-top:8px}
+@media(max-width:640px){.fc-f{grid-template-columns:1fr}.fc-when{grid-column:auto}}
+
 /* GASTO RÁPIDO */
 #fab{position:fixed;right:20px;bottom:20px;width:58px;height:58px;border-radius:50%;border:none;background:#1D4ED8;color:#fff;font-size:30px;line-height:1;cursor:pointer;box-shadow:0 6px 18px rgba(29,78,216,.45);z-index:30;display:flex;align-items:center;justify-content:center}
 #fab:active{transform:scale(.95)}
@@ -565,7 +584,9 @@ function addMov(data,year,m,mov){
   normalizeData(data);
   const mo=monthsOf(data,year)[m];
   if(mo.mov.some(x=>x.id===mov.id))return false;
-  mo[mov.t][mov.i]=(+mo[mov.t][mov.i]||0)+(+mov.v||0);
+  // r: valor que este gasto reemplaza (ej. una factura en lugar del valor fijo)
+  const base=+mo[mov.t][mov.i]||0;
+  mo[mov.t][mov.i]=base-Math.min(base,+mov.r||0)+(+mov.v||0);
   mo.mov.push(mov);
   return true;
 }
@@ -575,7 +596,7 @@ function removeMov(data,year,m,id){
   const k=mo.mov.findIndex(x=>x.id===id);
   if(k<0)return false;
   const x=mo.mov[k];
-  mo[x.t][x.i]=Math.max(0,(+mo[x.t][x.i]||0)-(+x.v||0));
+  mo[x.t][x.i]=Math.max(0,(+mo[x.t][x.i]||0)-(+x.v||0))+(+x.r||0);
   mo.mov.splice(k,1);
   return true;
 }
@@ -878,6 +899,8 @@ function renderSB(){
     const el=document.getElementById(`btn-${k}`);
     if(el)el.className=V===k?'active':'';
   });
+  const nf=factPend().length,bf=document.getElementById('btn-fixed');
+  if(bf)bf.innerHTML=`<span>📌</span>Gastos fijos${nf?`<span class="sb-badge" title="Facturas por confirmar">${nf}</span>`:''}`;
   updateMobYr();
   // Year dropdown options
   const yd=document.getElementById('yr-dropdown');
@@ -1482,7 +1505,7 @@ function fxFromMonth(){
   const mo=D.months[m];
   FXD={ing:mo.ing.slice(),gas:mo.gas.slice(),deu:mo.deu.slice()};
   // los gastos rápidos no son fijos: se descuentan
-  (mo.mov||[]).forEach(x=>{if(FXD[x.t])FXD[x.t][x.i]=Math.max(0,(+FXD[x.t][x.i]||0)-(+x.v||0));});
+  (mo.mov||[]).forEach(x=>{if(FXD[x.t])FXD[x.t][x.i]=Math.max(0,(+FXD[x.t][x.i]||0)-(+x.v||0))+(+x.r||0);});
   renderC();toast(`Tomados los valores de ${MN[m]}. Borra los que no sean fijos.`);
 }
 function fxFromPrevYear(){
@@ -1524,6 +1547,7 @@ function renderFV(el){
         <button class="btn btn-p" onclick="saveFixed()">💾 Guardar y aplicar</button>
       </div>
     </div>
+    <div id="fc-box">${factH()}</div>
     <div class="info-bar">ℹ️ <span>Escribe una sola vez lo que se repite cada mes: sueldos, arriendo, servicios, celulares, cuotas. Al guardar se llena en los meses desde el que elijas. Si un mes ya tiene otro valor que cambiaste a mano, se respeta. Deja en blanco lo que varía.</span></div>
     <div class="card" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <span style="font-size:12px;color:var(--muted)">Arrancar rápido:</span>
@@ -1786,6 +1810,111 @@ async function commitMov(apply,okMsg){
   }
 }
 
+// ── FACTURAS DESDE GMAIL ───────────────────────────────────────────────────
+// El script de Gmail escribe en budget/facturas → items:{g<idCorreo>:{prov,rubro,v,due,y,m,st,...}}.
+// st: 'pend' por confirmar · 'ok' confirmada · 'no' descartada · 'cero' factura en $0.
+// Al confirmar se anota como un gasto (mov) con id fac<idCorreo>: si se confirma dos
+// veces en el mismo mes, addMov no la suma dos veces.
+let FACT={},FACT_ERR='';
+function factPend(){
+  return Object.keys(FACT).map(k=>Object.assign({},FACT[k],{id:k}))
+    .filter(x=>x&&x.st==='pend'&&/^g[a-z0-9]+$/i.test(x.id))
+    .sort((a,b)=>String(a.due||a.recibido||'').localeCompare(String(b.due||b.recibido||'')));
+}
+function factChanged(){
+  renderSB();
+  const box=document.getElementById('fc-box');
+  if(box&&!box.contains(document.activeElement))box.innerHTML=factH();
+  const n=factPend().length;
+  let seen=null;try{seen=sessionStorage.getItem('pf_fact_seen');}catch(e){}
+  if(n&&V!=='fixed'&&seen!==String(n)){
+    toast(`🧾 ${n} ${n===1?'factura':'facturas'} por confirmar en Gastos fijos`);
+    try{sessionStorage.setItem('pf_fact_seen',String(n));}catch(e){}
+  }
+}
+// Valor del rubro en un mes y su valor fijo, sin crear años que no existen
+function cellOf(y,m,i){
+  if(+D.year===+y)return{cur:+D.months[m].gas[i]||0,fix:+D.fixed.gas[i]||0};
+  const yy=D.years&&D.years[String(y)];
+  const mo=yy&&yy.months&&yy.months[m];
+  return{cur:mo&&Array.isArray(mo.gas)?+mo.gas[i]||0:0,fix:yy&&yy.fixed&&Array.isArray(yy.fixed.gas)?+yy.fixed.gas[i]||0:0};
+}
+function fDue(iso){
+  const d=iso?new Date(iso+'T12:00:00'):null;
+  return d&&!isNaN(d)?d.toLocaleDateString('es-CO',{day:'numeric',month:'short',year:'numeric'}):'';
+}
+function factH(){
+  if(FACT_ERR==='permission-denied')return`<div class="info-bar" style="background:#FEF2F2;border-color:#FECACA;color:#B91C1C">⚠️ <span>No pude leer las facturas que llegan de Gmail: Firestore no da permiso para <strong>budget/facturas</strong>.</span></div>`;
+  const list=factPend();
+  if(!list.length)return'';
+  const nowY=new Date().getFullYear();
+  const rows=list.map(x=>{
+    const i=catIdx(x.rubro)>=0?catIdx(x.rubro):catIdx('Otros gastos');
+    const y=+x.y||nowY,m=(+x.m>=0&&+x.m<12)?+x.m:new Date().getMonth();
+    const ys=[...new Set([y,nowY-1,nowY,nowY+1,+D.year])].filter(z=>z>2000).sort((a,b)=>b-a);
+    const sub=[x.due?`vence ${fDue(x.due)}`:'sin fecha límite',x.v>0?'':'escribe el monto (no venía en el correo)'].filter(Boolean).join(' · ');
+    return`<div class="fc-row" data-id="${esc(x.id)}">
+      <div class="fc-h"><b>🧾 ${esc(x.prov||'Factura')}</b><span>${esc(sub)}</span></div>
+      <div class="fc-f">
+        <input class="fc-v" inputmode="numeric" value="${x.v>0?'$ '+(+x.v).toLocaleString('es-CO'):''}" placeholder="$ monto" aria-label="Monto" oninput="fmtAmt(this);this.classList.remove('bad')">
+        <select class="fc-cat" aria-label="Rubro" onchange="updFact('${esc(x.id)}')">${catOpts(i)}</select>
+        <div class="fc-when">
+          <select class="fc-m" aria-label="Mes" onchange="updFact('${esc(x.id)}')">${MN.map((n,k)=>`<option value="${k}" ${k===m?'selected':''}>${n}</option>`).join('')}</select>
+          <select class="fc-y" aria-label="Año" onchange="updFact('${esc(x.id)}')">${ys.map(z=>`<option value="${z}" ${z===y?'selected':''}>${z}</option>`).join('')}</select>
+        </div>
+      </div>
+      <div class="fc-repw">${repH(y,m,i,true)}</div>
+      <div class="fc-a">
+        <button class="btn btn-g" onclick="descartarFact('${esc(x.id)}')">Descartar</button>
+        <button class="btn btn-p" onclick="confirmarFact('${esc(x.id)}')">✓ Confirmar</button>
+      </div>
+    </div>`;
+  }).join('');
+  return`<div class="card fc-card"><div class="ct"><span class="dot" style="background:#F59E0B"></span>Facturas por confirmar · llegaron a tu Gmail
+    <span style="margin-left:auto;font-size:11px">${list.length}</span></div>${rows}</div>`;
+}
+// Si el mes ya tiene un valor en ese rubro: ¿la factura lo reemplaza o se suma?
+// Viene marcado cuando lo que hay es justo el valor fijo (lo puso "Poner fijos").
+function repH(y,m,i,first,checked){
+  const c=cellOf(y,m,i);
+  if(!(c.cur>0))return'';
+  const isFix=c.fix>0&&c.cur===c.fix;
+  const on=first?isFix:!!checked;
+  return`<label class="fc-rep"><input type="checkbox" class="fc-r" ${on?'checked':''}>
+    <span>${MN[m]} ya tiene ${fCOP(c.cur)} en ${esc(catLabel('gas',i))}${isFix?' (el valor fijo)':''}. Marcado: la factura reemplaza ese valor. Sin marcar: se suma.</span></label>`;
+}
+function factRow(id){return[...document.querySelectorAll('#fc-box .fc-row')].find(r=>r.dataset.id===id);}
+function updFact(id){
+  const r=factRow(id);if(!r)return;
+  const i=+r.querySelector('.fc-cat').value,m=+r.querySelector('.fc-m').value,y=+r.querySelector('.fc-y').value;
+  r.querySelector('.fc-repw').innerHTML=repH(y,m,i,true);
+}
+function markFact(id,st,extra){
+  if(FACT[id])FACT[id]=Object.assign({},FACT[id],{st});
+  const upd={[`items.${id}.st`]:st,[`items.${id}.hecho`]:Object.assign({by:whoAmI(),at:new Date().toISOString()},extra||{})};
+  FACT_DOC.update(upd).catch(e=>{console.error(e);toast('No pude marcar la factura en la nube; se intenta de nuevo al reconectar');});
+  factChanged();
+}
+function confirmarFact(id){
+  const r=factRow(id),x=FACT[id];if(!r||!x)return;
+  const inp=r.querySelector('.fc-v');
+  const v=parseAmt(inp.value);
+  if(!v){inp.classList.add('bad');inp.focus();toast('Escribe el monto de la factura');return;}
+  const i=+r.querySelector('.fc-cat').value,m=+r.querySelector('.fc-m').value,y=+r.querySelector('.fc-y').value;
+  const chk=r.querySelector('.fc-r');
+  const rr=chk&&chk.checked?cellOf(y,m,i).cur:0;
+  const mov={id:'fac'+id.toLowerCase(),t:'gas',i,v,n:String(x.prov||'Factura').slice(0,80),by:whoAmI(),at:new Date().toISOString()};
+  if(rr>0)mov.r=rr;
+  markFact(id,'ok',{y,m,i,v});
+  addMovs([{y,m,mov}],`✓ ${mov.n}: ${fCOP(v)} en ${MN[m]}${y!==+D.year?' '+y:''}`);
+}
+function descartarFact(id){
+  const x=FACT[id];if(!x)return;
+  if(!confirm(`¿Descartar la factura de ${x.prov||'este proveedor'}? No se suma al presupuesto.`))return;
+  markFact(id,'no');
+  toast('Factura descartada');
+}
+
 // ── EXPORT / IMPORT ────────────────────────────────────────────────────────
 function resetAll(){
   const r1=confirm('¿Borrar TODOS los datos del presupuesto?\nEsta acción no se puede deshacer.');
@@ -1930,12 +2059,21 @@ const fsDb=firebase.firestore();
 try{fsDb.enablePersistence({synchronizeTabs:true});}catch(e){console.warn('Persistencia offline no disponible:',e);}
 const BUDGET_DOC=fsDb.collection('budget').doc('rgj'); // un solo documento, compartido entre los dos
 let syncTimer=null,unsubBudget=null,firstSnapshot=true;
+// Facturas que deja el script de Gmail (apps-script/facturas.gs) para confirmar
+const FACT_DOC=fsDb.collection('budget').doc('facturas');
+let unsubFact=null;
 
 fsAuth.onAuthStateChanged(user=>{
   authKnown=true;authWaiters.splice(0).forEach(f=>f());
   updSessWarn();
   if(unsubBudget){unsubBudget();unsubBudget=null;}
+  if(unsubFact){unsubFact();unsubFact=null;}
+  FACT={};FACT_ERR='';
   if(user){
+    unsubFact=FACT_DOC.onSnapshot(s=>{
+      FACT=s.exists&&s.data().items&&typeof s.data().items==='object'?s.data().items:{};
+      FACT_ERR='';factChanged();
+    },err=>{FACT={};FACT_ERR=err&&err.code||'error';console.error('Facturas:',err);factChanged();});
     try{const w=(user.displayName||'').split(' ')[0]||(user.email||'').split('@')[0];if(w)localStorage.setItem('pf_who',w);}catch(e){}
     setDriveStatus('syncing');
     firstSnapshot=true;
