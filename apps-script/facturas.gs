@@ -1103,6 +1103,9 @@ function cuadreNu_(soloMirar, todos) {
       Logger.log('%s: %s gastos por $%s; %s.', nombreMes, String(ext.movs.length), String(suma), estado);
       if (r.aMi) Logger.log('   No cuento %s envíos a tu propio nombre.', String(r.aMi));
       if (r.otros - r.aMi > 0) Logger.log('   No cuento %s movimientos a cajitas, CDT o rendimientos.', String(r.otros - r.aMi));
+      if (r.devueltos) Logger.log('   Quité %s gastos que te reembolsaron.', String(r.devueltos));
+      if (r.cuadra === false) Logger.log('   El extracto cobra aparte 4x1000 y retiros por $%s; diferencia: $%s.',
+        String(Math.round(r.cargos || 0)), String(Math.round(r.sumaSalidas - r.total)));
       ext.movs.slice().sort((p, q2) => q2.v - p.v).slice(0, 5)
         .forEach(x => Logger.log('   %s · %s · $%s · %s', x.f, x.d, String(x.v), x.r));
       if (r.cuadra !== true && !resumenMostrado) {
@@ -1197,6 +1200,7 @@ const RUBROS_NU = [
   [/enel|codensa/i, 'Energía eléctrica'],
   [/vanti|gas natural/i, 'Gas'],
   [/acueducto|eaab/i, 'Agua / Administración'],
+  [/comcel|comunicaci[oó]n celular|celular|postpago|prepago|recarga/i, 'Celular Ricardo'],
   [/claro|etb|movistar|tigo|wom\b|une\b/i, 'Internet'],
   [/cine|cinemark|procinal|royal films|teatro|boleta|tuboleta|eticket/i, 'Entretenimiento (cine, paseos, etc.)'],
   [/falabella|zara|h&m|koaj|arturo calle|studio f|tennis|adidas|nike|bata\b|zapat|ropa/i, 'Ropa y calzado'],
@@ -1245,7 +1249,7 @@ const PROPIO_NU_ = /cajita|guardaste|guardado|bolsillo|ahorro programado|rendimi
 function movsExtractoNu(texto, y, propio) {
   const lineas = String(texto || '').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const movs = [];
-  let fecha = '', sec = '', buf = [], totales = [], cargos = [], sumaSalidas = 0, otros = 0, aMi = 0, empezo = false, totPend = '';
+  let fecha = '', sec = '', buf = [], totales = [], cargos = [], sumaSalidas = 0, nSal = 0, devuelto = 0, devueltos = 0, otros = 0, aMi = 0, empezo = false, totPend = '';
   lineas.forEach(l0 => {
     let l = l0;
     const fi = fechaInicioNu_(l, y);
@@ -1283,7 +1287,18 @@ function movsExtractoNu(texto, y, propio) {
     const d = partes.join(' ').replace(/\s+/g, ' ').trim().slice(0, 80);
     let signo = val.signo || sec;
     if (!signo) signo = ENTRADA_NU_.test(d) ? '+' : SALIDA_NU_.test(d) ? '-' : '';
+    // Reembolso o devolución del 4x1000: se quita el último gasto del mismo valor (ya no es gasto)
+    if (signo === '+' && val.v > 0 && /reembols|devoluci|reverso|impuesto|4x1000|gmf/i.test(d)) {
+      const imp = /impuesto|4x1000|gmf/i.test(d);
+      for (let j = movs.length - 1; j >= 0; j--) {
+        if (Math.round(movs[j].v) === Math.round(val.v) && /impuesto|4x1000|gmf/i.test(movs[j].d) === imp) {
+          movs.splice(j, 1); devuelto += val.v; devueltos++; break;
+        }
+      }
+      return;
+    }
     if (signo !== '-' || !(val.v > 0)) return;
+    nSal++;
     sumaSalidas += val.v;
     if (PROPIO_NU_.test(d)) { otros++; return; }
     if (propio && propio(d)) { otros++; aMi++; return; }
@@ -1292,11 +1307,16 @@ function movsExtractoNu(texto, y, propio) {
   // El extracto puede traer el total del mes, el de cada día o los dos (y el del mes ya suma los días).
   const c = x => Math.round(x * 100);
   const todos = totales.reduce((a, b) => a + b, 0), carg = cargos.reduce((a, b) => a + b, 0);
-  const iguales = t => c(t) === c(sumaSalidas) || (carg > 0 && (c(t - carg) === c(sumaSalidas) || c(t + carg) === c(sumaSalidas)));
+  // Cada valor del extracto viene con centavos y aquí se redondea a pesos: se acepta esa diferencia.
+  const tol = c(0.5 * (nSal + cargos.length + totales.length) + 1);
+  const cerca = (a, b) => Math.abs(c(a) - c(b)) <= tol;
+  const iguales = t => [sumaSalidas, sumaSalidas - devuelto].some(su =>
+    cerca(t, su) || (carg > 0 && (cerca(t - carg, su) || cerca(t + carg, su))));
   const cuadra = !totales.length ? null
-    : iguales(todos) || c(todos) === c(2 * sumaSalidas) || totales.some(iguales);
+    : iguales(todos) || cerca(todos, 2 * sumaSalidas) || totales.some(iguales);
   const total = !totales.length ? null : cuadra ? sumaSalidas : Math.max.apply(null, totales);
-  return { movs: movs, total: total, sumaSalidas: sumaSalidas, cuadra: cuadra, otros: otros, aMi: aMi };
+  return { movs: movs, total: total, sumaSalidas: sumaSalidas, cuadra: cuadra, otros: otros, aMi: aMi,
+    cargos: carg, devueltos: devueltos };
 }
 
 const sinTildesNu_ = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
