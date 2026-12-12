@@ -46,7 +46,9 @@ function revisarFacturas() {
   const items = buscarNuevas_();
   if (!items.length) { Logger.log('No hay facturas nuevas.'); return; }
   guardarItems_(items);
-  items.forEach(it => Logger.log('Guardada: %s · %s · vence %s', it.prov, it.v ? '$' + it.v : 'sin monto', it.due || '?'));
+  items.forEach(it => Logger.log('%s: %s · %s · vence %s · llegó %s%s',
+    it.rev ? 'Corregida' : 'Guardada', it.prov, it.v ? '$' + it.v : 'sin monto', it.due || '?',
+    (it.recibido || '').slice(0, 10), it.st === 'cero' ? ' (en $0, no se muestra)' : it.st === 'dup' ? ' (no es factura, no se muestra)' : ''));
 }
 
 /** Muestra en el registro lo que encontraría, sin guardar nada. */
@@ -67,21 +69,24 @@ function instalarActivador() {
 
 function buscarNuevas_() {
   const ya = leerExistentes_();
+  const antes = {};
+  Object.keys(ya).forEach(k => { antes[k] = deFirestore(ya[k]); });
   const q = 'label:"' + CONFIG.ETIQUETA + '" newer_than:' + CONFIG.DIAS + 'd';
   const res = Gmail.Users.Messages.list('me', { q: q, maxResults: 50 });
   const msgs = (res && res.messages) || [];
-  const out = [];
+  const leidos = [];
   msgs.forEach(m => {
     const key = 'g' + m.id;
-    if (ya[key]) return; // ya se cargó antes (confirmada, descartada o pendiente)
+    // Ya cargada: solo se vuelve a leer si sigue pendiente, sin monto y sin tocar en la app.
+    if (antes[key] && !reintentar(antes[key])) return;
     try {
       const full = Gmail.Users.Messages.get('me', m.id, { format: 'full' });
-      out.push(leerCorreo_(full));
+      leidos.push(leerCorreo_(full));
     } catch (e) {
       Logger.log('No pude leer el correo %s: %s', m.id, e);
     }
   });
-  return out;
+  return cambios(leidos, antes, Utilities_iso_(new Date()));
 }
 
 function leerCorreo_(msg) {
@@ -132,7 +137,8 @@ function bytes_(d) {
 
 // ── FIRESTORE (REST, con tu propia cuenta de Google) ─────────────────────────
 // Escribe en budget/facturas → { items: { g<idCorreo>: {...} } }.
-// Solo agrega llaves nuevas; nunca toca lo que la app ya confirmó o descartó.
+// Agrega llaves nuevas y corrige las suyas que siguen pendientes sin monto;
+// nunca toca lo que la app ya confirmó o descartó.
 
 function urlDoc_() {
   return 'https://firestore.googleapis.com/v1/projects/' + CONFIG.PROJECT_ID +
@@ -213,9 +219,10 @@ function datosXml(xml) {
   return r;
 }
 
-/** Valor a pagar escrito en el texto del correo. null si no aparece. */
+/** Valor a pagar escrito en el texto del correo. null si no aparece.
+ *  Entre la etiqueta y el número puede haber un salto de línea ("Monto a pagar\n $ $ 59900"). */
 function montoTexto(t) {
-  const re = /(valor\s+a\s+pagar|total\s+a\s+pagar|monto\s+a\s+pagar|valor\s+total\s+a\s+pagar|total\s+factura)[^\d\n]{0,20}?([\d][\d.,]*)/gi;
+  const re = /(valor\s+a\s+pagar|total\s+a\s+pagar|monto\s+a\s+pagar|valor\s+total\s+a\s+pagar|total\s+factura)(?:[^\d\n]|\n(?=[\s$:*]*\d)){0,40}?(\d[\d.,]*)/gi;
   let m;
   while ((m = re.exec(String(t || '')))) {
     const v = numeroCOP(m[2]);
@@ -291,4 +298,48 @@ function armarItem(c) {
     at: Utilities_iso_(new Date()),
   };
 }
+/** Lo contrario de aFirestore (para leer lo que ya está guardado). */
+function deFirestore(f) {
+  if (!f || typeof f !== 'object') return null;
+  if ('nullValue' in f) return null;
+  if ('booleanValue' in f) return f.booleanValue;
+  if ('integerValue' in f) return Number(f.integerValue);
+  if ('doubleValue' in f) return f.doubleValue;
+  if ('stringValue' in f) return f.stringValue;
+  if ('timestampValue' in f) return f.timestampValue;
+  if ('arrayValue' in f) return ((f.arrayValue && f.arrayValue.values) || []).map(deFirestore);
+  if ('mapValue' in f) {
+    const o = {}, x = (f.mapValue && f.mapValue.fields) || {};
+    Object.keys(x).forEach(k => { o[k] = deFirestore(x[k]); });
+    return o;
+  }
+  return null;
+}
+
+/** ¿Vale la pena volver a leer una factura que ya se había cargado? */
+function reintentar(a) {
+  return !!a && a.st === 'pend' && !(+a.v > 0) && !a.hecho;
+}
+
+/**
+ * Decide qué se guarda: las nuevas, y las ya cargadas que ahora salen distinto.
+ * Un correo sin monto ni fecha de una empresa que en otro correo sí los trae
+ * no es una factura (aviso, recordatorio...): queda como 'dup' y no se muestra.
+ */
+function cambios(leidos, antes, ahora) {
+  const todos = Object.keys(antes || {}).map(k => antes[k]).filter(Boolean);
+  const conDatos = de => leidos.concat(todos).some(o => o && o.de === de && (+o.v > 0 || o.due));
+  const out = [];
+  leidos.forEach(it => {
+    if (it.st === 'pend' && !it.v && !it.due && it.de && conDatos(it.de)) it.st = 'dup';
+    const a = antes && antes[it.id];
+    if (!a) { out.push(it); return; }
+    if (+a.v === +it.v && (a.due || '') === it.due && a.st === it.st) return; // igual que antes
+    it.at = a.at || it.at;
+    it.rev = ahora;
+    out.push(it);
+  });
+  return out;
+}
+
 function Utilities_iso_(d) { return d instanceof Date && !isNaN(d) ? d.toISOString() : ''; }

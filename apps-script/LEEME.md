@@ -26,3 +26,11 @@ la confirmas.
 En `PROVEEDORES` agrega una línea con parte del correo de quien envía, el nombre
 que quieres ver y el rubro de la app (tiene que estar escrito igual que en la app).
 Si no está en la lista, igual se carga con el nombre del remitente en "Otros gastos".
+
+## Actualizar el script
+
+Cuando cambie `facturas.gs`: abre el proyecto en script.google.com, borra todo
+`Código.gs`, pega el nuevo, guarda y ejecuta `revisarFacturas` una vez. Las
+facturas que habían quedado pendientes sin monto se vuelven a leer y se corrigen
+solas (en el registro salen como "Corregida"). Las que ya confirmaste o
+descartaste en la app no se tocan. El activador diario sigue igual.
