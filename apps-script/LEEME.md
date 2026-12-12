@@ -49,6 +49,22 @@ El nombre de la etiqueta y los ingresos se cambian en `CONFIG` (`ETIQUETA_NOMINA
 `NOMINA_INGRESO`, `EXTRAS_INGRESO`; con `EXTRAS_INGRESO: ''` las extras quedan
 dentro del sueldo). No necesita permisos nuevos.
 
+## Coomeva (PDF con clave)
+
+El extracto de Coomeva llega con un PDF con clave. El script lo busca solo por el
+remitente (no hace falta etiquetarlo), ignora el adjunto "Boletín" y abre el
+extracto con la clave que tú guardas, nunca escrita en el código:
+
+1. En script.google.com, abre el proyecto → ⚙️ **Configuración del proyecto**.
+2. Abajo, en **Propiedades del script**, toca **Agregar propiedad del script**.
+3. Propiedad: `CLAVE_PDF_COOMEVA` · Valor: la clave del PDF. **Guardar**.
+4. Ejecuta `probarClavePdf`: con el último extracto dice si la clave sirve y qué
+   valor encontró, sin guardar nada.
+
+El valor queda por confirmar en el rubro **Cooperativa** (Financiero), en el mes
+de la fecha límite (o el mes que dice el asunto). Otro PDF con clave se agrega
+igual, con otra propiedad que empiece por `CLAVE_PDF`.
+
 ## Permisos que pide
 
 - Leer Gmail (solo lectura: no borra, no marca, no mueve correos).
@@ -59,7 +75,8 @@ dentro del sueldo). No necesita permisos nuevos.
 ## Agregar otra empresa
 
 En `PROVEEDORES` agrega una línea con parte del correo de quien envía, el nombre
-que quieres ver y el rubro de la app (tiene que estar escrito igual que en la app).
+que quieres ver y el rubro de la app (el nombre de fábrica; si le cambias el nombre
+al rubro en la app, igual lo encuentra).
 Si no está en la lista, igual se carga con el nombre del remitente en "Otros gastos".
 
 ## Actualizar el script

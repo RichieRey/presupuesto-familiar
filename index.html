@@ -110,6 +110,13 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
 .fr{display:grid;grid-template-columns:1fr 148px;gap:7px;align-items:center;padding:4px 0;border-bottom:1px solid #F8FAFC}
 .fr:last-child{border-bottom:none}
 .fr label{font-size:12px;color:var(--text);line-height:1.3}
+.rb-acts{display:flex;gap:6px;justify-content:flex-end}
+.rb-b{border:1px solid var(--border);background:#fff;border-radius:7px;padding:4px 9px;font-size:13px;cursor:pointer}
+.rb-back{font-size:12px}
+.rb-add{display:block;width:100%;margin:4px 0 6px;padding:7px;border:1px dashed var(--border);border-radius:8px;background:none;color:var(--blue);font-size:12px;cursor:pointer;text-align:left}
+.rb-tog{margin-left:auto;text-transform:none;letter-spacing:0;font-size:11.5px!important;padding:4px 10px!important}
+.rb-help{font-size:11.5px;color:var(--muted);margin:-4px 0 8px;line-height:1.4}
+.rb-link{margin-left:10px;font-size:10.5px;text-transform:none;letter-spacing:0;color:var(--blue);text-decoration:none}
 .fr label.ess::before{content:'·';color:var(--blue);margin-right:4px;font-size:15px;line-height:0;vertical-align:middle}
 .fr input{width:100%;padding:5px 8px;border:1px solid var(--border);border-radius:7px;font-size:12.5px;text-align:right;color:var(--text);background:#F8FAFC;transition:border-color .12s}
 .fr input:focus{outline:none;border-color:var(--blue);background:#fff}
@@ -309,7 +316,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 }
 @media print{
   *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}
-  #sb,#toast,#fab,#qa-ov,.ph .acts,.btn,.sbb,.gh .ti,.info-bar,.mv-x{display:none!important}
+  #sb,#toast,#fab,#qa-ov,.ph .acts,.btn,.sbb,.gh .ti,.info-bar,.mv-x,.rb-link,.rb-add{display:none!important}
   #main{margin-left:0!important;padding:8px 12px!important}
   body{background:#fff!important;color:#000!important;font-size:11px!important}
   .card{box-shadow:none!important;border:1px solid #E2E8F0!important;padding:10px!important;margin-bottom:8px!important;break-inside:avoid}
@@ -494,15 +501,52 @@ const EG=[
   {n:'Vestido/Higiene',c:'#EC4899',i:[{l:'Higiene personal',e:true},{l:'Ropa y calzado',e:false},{l:'Cuidado personal (salón, gimnasio)',e:false}]},
   {n:'Salud',         c:'#EF4444',i:[{l:'Plan médico y medicamentos',e:true}]},
   {n:'Entretenimiento',c:'#F97316',i:[{l:'Entretenimiento (cine, paseos, etc.)',e:false},{l:'Restaurantes',e:false}]},
-  {n:'Financiero',    c:'#6366F1',i:[{l:'Gastos bancarios',e:false},{l:'Inversión / Ahorro programado',e:false}]},
+  {n:'Financiero',    c:'#6366F1',i:[{l:'Gastos bancarios',e:false},{l:'Inversión / Ahorro programado',e:false},{l:'Cooperativa',e:false,k:26}]},
   {n:'Otros',         c:'#94A3B8',i:[{l:'Rubro personalizado',e:false},{l:'Otros gastos',e:false}]},
 ];
 
 // Cada rubro tiene su casilla fija (k) en los arreglos guardados. Los rubros
 // nuevos llevan k propio al final, así no se corren los datos ya guardados.
 let EC=0;
-(()=>{let n=0;EG.forEach(g=>g.i.forEach(it=>{if(it.k===undefined)it.k=n++;EC++;}));})();
-const KG={};EG.forEach((g,gi)=>g.i.forEach((it,ii)=>{KG[it.k]={g:gi,ii};}));
+(()=>{let n=0;EG.forEach(g=>g.i.forEach(it=>{if(it.k===undefined)it.k=n++;it.l0=it.l;}));})();
+const EG0=EG.map(g=>g.i.slice()); // rubros de fábrica, sin los cambios de él
+const KG={};
+// Rubros que se cambian desde la app (D.rubros):
+//  nom: {casilla: nombre nuevo} · off: [casillas quitadas] · nue: [{k,g:grupo,l:nombre}]
+// Quitar solo esconde el rubro: lo ya anotado se queda. Un rubro nuevo toma una
+// casilla propia al final, así los datos de los demás nunca se corren.
+function normRubros(r){
+  const o={nom:{},off:[],nue:[]};
+  if(!r||typeof r!=='object')return o;
+  const nm=x=>String(x==null?'':x).replace(/\s+/g,' ').trim().slice(0,60);
+  const base=new Set();EG0.forEach(a=>a.forEach(it=>base.add(it.k)));
+  const todas=new Set(base);
+  if(Array.isArray(r.nue))r.nue.forEach(x=>{
+    if(!x||typeof x!=='object')return;
+    const k=+x.k,l=nm(x.l);
+    if(!Number.isInteger(k)||k<0||k>999||todas.has(k)||!l)return;
+    todas.add(k);o.nue.push({k,g:nm(x.g),l});
+  });
+  if(r.nom&&typeof r.nom==='object')Object.keys(r.nom).forEach(k=>{const l=nm(r.nom[k]);if(l&&base.has(+k))o.nom[+k]=l;});
+  if(Array.isArray(r.off))r.off.forEach(k=>{k=+k;if(todas.has(k)&&!o.off.includes(k))o.off.push(k);});
+  return o;
+}
+function aplicarRubros(r){
+  r=normRubros(r);
+  EG.forEach((g,gi)=>{
+    g.i=EG0[gi].slice();
+    g.i.forEach(it=>{it.l=r.nom[it.k]||it.l0;it.off=r.off.includes(it.k);});
+  });
+  r.nue.forEach(x=>{
+    let gi=EG.findIndex(g=>g.n===x.g);if(gi<0)gi=EG.length-1;
+    EG[gi].i.push({l:x.l,l0:x.l,e:false,k:x.k,nuevo:true,off:r.off.includes(x.k)});
+  });
+  EC=0;Object.keys(KG).forEach(k=>delete KG[k]);
+  EG.forEach((g,gi)=>g.i.forEach((it,ii)=>{KG[it.k]={g:gi,ii};EC=Math.max(EC,it.k+1);}));
+}
+aplicarRubros(null);
+// Próxima casilla libre para un rubro nuevo (nunca se reusa una, ni de un rubro quitado)
+function nuevaCasilla(r){let m=0;EG0.forEach(a=>a.forEach(it=>{m=Math.max(m,it.k+1);}));r.nue.forEach(x=>{m=Math.max(m,x.k+1);});return m;}
 
 // ── INITIAL DATA (from Excel) ─────────────────────────────────────────────
 const ED={
@@ -558,6 +602,7 @@ function normMonths(ms){
 function normalizeData(o){
   if(!o||typeof o!=='object')o={};
   if(!o.year)o.year=new Date().getFullYear();
+  o.rubros=normRubros(o.rubros);
   o.months=normMonths(o.months);
   o.fixed=normFixed(o.fixed);
   if(!o.years||typeof o.years!=='object')o.years={};
@@ -570,7 +615,7 @@ function normalizeData(o){
   });
   return o;
 }
-function normalizeD(){D=normalizeData(D);}
+function normalizeD(){aplicarRubros(D&&D.rubros);D=normalizeData(D);}
 
 // Meses de un año dentro de un objeto de datos (el visible o uno guardado)
 function monthsOf(data,year){
@@ -651,7 +696,16 @@ function freqMovs(data,now,max,days){
 // ── VARIOS GASTOS DE UNA (texto tipo WhatsApp) ────────────────────────────
 // "carne 25000, pañales 21.000, taxi 15 mil" -> [{n:'Carne',v:25000},...]
 function normTxt(s){return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s+/g,' ').trim();}
-function catIdx(label){for(const g of EG)for(const it of g.i)if(it.l===label)return it.k;return -1;}
+// Busca por el nombre que se ve y, si no, por el de fábrica (así el script y los
+// atajos siguen funcionando aunque él le cambie el nombre a un rubro).
+// Primero los rubros que se ven, después los quitados.
+function catIdx(label){
+  const todos=[];EG.forEach(g=>g.i.forEach(it=>todos.push(it)));
+  const orden=todos.filter(it=>!it.off).concat(todos.filter(it=>it.off));
+  for(const it of orden)if(it.l===label)return it.k;
+  for(const it of orden)if(it.l0===label)return it.k;
+  return -1;
+}
 const MULT={k:1e3,mil:1e3,miles:1e3,luca:1e3,lucas:1e3,barra:1e3,barras:1e3,
   millon:1e6,millones:1e6,palo:1e6,palos:1e6};
 // Número suelto, con o sin puntos/comas: 25000, 25.000, 25,000, 1.500.000, 1,5, 2.5
@@ -889,7 +943,7 @@ function fPct(n){return(+n||0).toFixed(1)+'%';}
 function fShort(n){const v=Math.abs(Math.round(+n||0));return(n<0?'-':'')+'$'+(v>=1e6?(v/1e6).toFixed(2)+'M':v>=1e3?(v/1000).toFixed(0)+'K':v.toLocaleString('es-CO'));}
 
 // ── VIEW ──────────────────────────────────────────────────────────────────
-function setView(v){if(v==='fixed'&&V!=='fixed')FXD=null;V=v;viewTouched=true;rememberView();renderSB();renderC();if(window.innerWidth<=640)closeSB();}
+function setView(v){if(v==='fixed'&&V!=='fixed')FXD=null;if(v!=='fixed')RED=false;V=v;viewTouched=true;rememberView();renderSB();renderC();if(window.innerWidth<=640)closeSB();}
 // Pantalla al abrir: al recargar vuelve a la que estaba (sessionStorage dura
 // mientras la app siga abierta); al abrirla de nuevo, el mes de hoy.
 let viewTouched=false;
@@ -1020,7 +1074,8 @@ function renderMV(m,el){
     <div id="gi-${gi}" style="display:${isCol?'none':'block'}">`;
     g.i.forEach((item,ii)=>{
       const idx=item.k;const v=+d.gas[idx]||0;
-      eH+=`<div class="fr"><label class="${item.e?'ess':''}">${item.l}${fx('gas',idx)}</label>
+      if(item.off&&!v)return; // rubro quitado: solo se ve si este mes tiene algo
+      eH+=`<div class="fr"><label class="${item.e?'ess':''}">${esc(item.l)}${fx('gas',idx)}</label>
         <input type="number" min="0" step="1000" value="${v||''}" placeholder="0" class="${v>0?'nz':''}"
           onchange="upd(${m},'gas',${idx},this.value)" oninput="this.className=parseFloat(this.value)>0?'nz':''"></div>`;
     });
@@ -1054,7 +1109,8 @@ function renderMV(m,el){
       </div>
       <div class="card" style="margin-bottom:0">
         <div class="ct"><span class="dot" style="background:#EF4444"></span>Gastos
-          <span style="margin-left:auto;font-size:10px">· imprescindible</span></div>
+          <span style="margin-left:auto;font-size:10px">· imprescindible</span>
+          <a href="#" class="rb-link" onclick="abrirRubros();return false">✏️ Rubros</a></div>
         ${eH}
         <div class="rt" id="rt-gas-${m}"><span>Total Gastos</span><span class="neg">${fCOP(c.tg)}</span></div>
       </div>
@@ -1185,8 +1241,9 @@ function renderTV(el){
     g.i.forEach((item,ii)=>{
       const idx=item.k;
       const rowVals=Array.from({length:12},(_,m)=>+D.months[m].gas[idx]||0);
+      if(item.off&&!rowVals.some(v=>v>0))return;
       expRows+=`<tr>
-        <td title="${item.l}">${item.e?'<span style="color:var(--blue);margin-right:3px">·</span>':''}${item.l}</td>
+        <td title="${esc(item.l)}">${item.e?'<span style="color:var(--blue);margin-right:3px">·</span>':''}${esc(item.l)}</td>
         <td class="td-fill"><button class="fb" onclick="fillRow('gas',${idx})" title="Aplicar valor a todos los meses">→</button></td>`;
       for(let m=0;m<12;m++){
         const v=rowVals[m];
@@ -1555,8 +1612,25 @@ function renderFV(el){
   let gH='';
   EG.forEach((g,gi)=>{
     gH+=`<div class="gh" style="cursor:default"><span class="ghd" style="background:${g.c}"></span><span class="gn">${g.n}</span></div>`;
-    g.i.forEach(item=>{gH+=row('gas',item.k,item.l,item.e?'ess':'');});
+    g.i.forEach(item=>{
+      if(RED){
+        if(item.off)return;
+        gH+=`<div class="fr rb-row"><label>${esc(item.l)}</label><span class="rb-acts">
+          <button class="rb-b" onclick="rubRenombrar(${item.k})" title="Cambiar el nombre" aria-label="Cambiar el nombre">✏️</button>
+          <button class="rb-b" onclick="rubQuitar(${item.k})" title="Quitar" aria-label="Quitar">🗑</button></span></div>`;
+        return;
+      }
+      if(item.off&&!(+f.gas[item.k]>0))return;
+      gH+=row('gas',item.k,esc(item.l),item.e?'ess':'');
+    });
+    if(RED)gH+=`<button class="rb-add" onclick="rubAgregar(${gi})">+ Agregar rubro en ${g.n}</button>`;
   });
+  if(RED){
+    const q=[];EG.forEach(g=>g.i.forEach(it=>{if(it.off)q.push(it);}));
+    if(q.length)gH+=`<div class="gh" style="cursor:default"><span class="gn">Quitados</span></div>`+
+      q.map(it=>`<div class="fr rb-row"><label style="color:var(--muted)">${esc(it.l)}</label><span class="rb-acts">
+        <button class="rb-b rb-back" onclick="rubMostrar(${it.k})">↩️ Volver a mostrar</button></span></div>`).join('');
+  }
   const nowY=new Date().getFullYear(),nowM=new Date().getMonth();
   const defFrom=+D.year===nowY?nowM:0;
   const prev=D.years[String(+D.year-1)];
@@ -1585,13 +1659,73 @@ function renderFV(el){
         <div class="card"><div class="ct"><span class="dot" style="background:#F97316"></span>Cuotas de deudas</div>
           ${DL.map((lb,i)=>row('deu',i,lb)).join('')}</div>
       </div>
-      <div class="card" style="margin-bottom:0"><div class="ct"><span class="dot" style="background:#EF4444"></span>Gastos fijos</div>${gH}</div>
+      <div class="card" style="margin-bottom:0" id="fx-gastos"><div class="ct"><span class="dot" style="background:#EF4444"></span>Gastos fijos
+          <button class="btn ${RED?'btn-p':'btn-g'} rb-tog" onclick="RED=!RED;renderC()">${RED?'✓ Listo':'✏️ Editar rubros'}</button></div>
+        ${RED?'<div class="rb-help">Cambia el nombre, quita o agrega rubros. Quitar solo lo esconde: lo ya anotado se conserva y puedes volver a mostrarlo.</div>':''}${gH}</div>
     </div>`;
+}
+
+// ── RUBROS (agregar, renombrar, quitar) ───────────────────────────────────
+let RED=false; // pantalla de gastos fijos en modo "editar rubros"
+function rubroOff(k){const p=KG[k];return!!(p&&EG[p.g].i[p.ii].off);}
+function rubroItem(k){const p=KG[k];return p?EG[p.g].i[p.ii]:null;}
+function abrirRubros(){RED=true;setView('fixed');setTimeout(()=>{const el=document.getElementById('fx-gastos');if(el&&el.scrollIntoView)el.scrollIntoView({block:'start'});},50);}
+// Aplica un cambio a D.rubros, rehace la lista de rubros y guarda
+function cambiarRubros(fn){
+  const r=normRubros(D.rubros);
+  if(fn(r)===false)return false;
+  D.rubros=r;normalizeD();
+  if(FXD)FXD=normFixed(FXD); // el borrador de fijos crece si hay casilla nueva
+  saveD(true);renderSB();renderC();
+  return true;
+}
+function nombreLibre(l,k){
+  const n=normTxt(l);
+  return!EG.some(g=>g.i.some(it=>!it.off&&it.k!==k&&normTxt(it.l)===n));
+}
+function pedirNombre(txt,actual,k){
+  let l=prompt(txt,actual||'');
+  if(l===null)return null;
+  l=l.replace(/\s+/g,' ').trim().slice(0,60);
+  if(!l){toast('El nombre no puede quedar vacío');return null;}
+  if(!nombreLibre(l,k)){toast(`Ya hay un rubro que se llama "${l}"`);return null;}
+  return l;
+}
+function rubRenombrar(k){
+  const it=rubroItem(k);if(!it)return;
+  const l=pedirNombre('Nuevo nombre para el rubro:',it.l,k);
+  if(!l||l===it.l)return;
+  cambiarRubros(r=>{
+    const x=r.nue.find(x=>x.k===k);
+    if(x)x.l=l;else if(l===it.l0)delete r.nom[k];else r.nom[k]=l;
+  });
+  toast(`✓ Ahora se llama "${l}"`);
+}
+function rubAgregar(gi){
+  const g=EG[gi];if(!g)return;
+  const l=pedirNombre(`Nombre del rubro nuevo en ${g.n}:`,'',-1);
+  if(!l)return;
+  cambiarRubros(r=>{r.nue.push({k:nuevaCasilla(r),g:g.n,l});});
+  toast(`✓ Rubro "${l}" agregado en ${g.n}`);
+}
+function rubQuitar(k){
+  const it=rubroItem(k);if(!it)return;
+  if(!confirm(`¿Quitar "${it.l}"?\nDeja de salir en la lista y como gasto fijo. Lo que ya está anotado en los meses se conserva, y puedes volver a mostrarlo.`))return;
+  if(D.fixed&&Array.isArray(D.fixed.gas))D.fixed.gas[k]=0;
+  if(FXD&&Array.isArray(FXD.gas))FXD.gas[k]=0;
+  cambiarRubros(r=>{if(!r.off.includes(k))r.off.push(k);});
+  toast(`Quitado "${it.l}"`);
+}
+function rubMostrar(k){
+  const it=rubroItem(k);if(!it)return;
+  if(!nombreLibre(it.l,k)){toast(`Ya hay otro rubro que se llama "${it.l}". Cámbiale el nombre a uno de los dos.`);return;}
+  cambiarRubros(r=>{r.off=r.off.filter(x=>x!==k);});
+  toast(`✓ "${it.l}" vuelve a salir`);
 }
 
 // ── GASTO RÁPIDO (pantalla) ────────────────────────────────────────────────
 let FREQ=[]; // gastos frecuentes que se muestran en la hoja abierta
-function recentCats(){try{return(JSON.parse(localStorage.getItem('pf_recent_cats')||'[]')).filter(i=>i>=0&&i<EC).slice(0,4);}catch(e){return[];}}
+function recentCats(){try{return(JSON.parse(localStorage.getItem('pf_recent_cats')||'[]')).filter(i=>i>=0&&i<EC&&KG[i]&&!EG[KG[i].g].i[KG[i].ii].off).slice(0,4);}catch(e){return[];}}
 // Mes y año del gasto: por defecto hoy, aunque en pantalla se esté viendo otro año.
 function fillWhen(pre,y,m){
   const nowY=new Date().getFullYear();
@@ -1603,12 +1737,12 @@ function whenOf(pre){return{y:+document.getElementById(pre+'-year').value,m:+doc
 function openQuick(){
   const now=new Date();
   const cat=document.getElementById('qa-cat');
-  cat.innerHTML=EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.map(it=>`<option value="${it.k}">${it.l}</option>`).join('')}</optgroup>`).join('');
+  cat.innerHTML=EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.filter(it=>!it.off).map(it=>`<option value="${it.k}">${esc(it.l)}</option>`).join('')}</optgroup>`).join('');
   const rc=recentCats();
-  const ali=EG[3].i[0].k; // Alimentos hogar por defecto
+  const ali=catIdx('Alimentos hogar'); // Alimentos hogar por defecto
   cat.value=String(rc.length?rc[0]:ali);
   fillWhen('qa',now.getFullYear(),now.getMonth());
-  FREQ=freqMovs(D,Date.now());
+  FREQ=freqMovs(D,Date.now()).filter(f=>!rubroOff(f.i));
   document.getElementById('qa-freq').innerHTML=FREQ.map((f,k)=>{
     const lab=f.n||catLabel('gas',f.i);
     const tip=f.n?`${catLabel('gas',f.i)} · ${f.n}`:lab;
@@ -1709,7 +1843,7 @@ function splitMulti(){
 function backMulti(){showMultiStep(1);document.getElementById('qm-text').focus();}
 function addMultiRow(){QM.push({n:'',v:0,i:catIdx('Otros gastos'),sure:false});renderMulti();
   const r=document.querySelectorAll('#qm-rows .qm-row');r[r.length-1].querySelector('.qm-n').focus();}
-function catOpts(sel){return EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.map(it=>{const k=it.k;return`<option value="${k}" ${k===sel?'selected':''}>${it.l}</option>`;}).join('')}</optgroup>`).join('');}
+function catOpts(sel){return EG.map((g,gi)=>`<optgroup label="${g.n}">${g.i.filter(it=>!it.off||it.k===sel).map(it=>{const k=it.k;return`<option value="${k}" ${k===sel?'selected':''}>${esc(it.l)}</option>`;}).join('')}</optgroup>`).join('');}
 function renderMulti(){
   document.getElementById('qm-rows').innerHTML=QM.map((r,k)=>`<div class="qm-row${r.v>0?'':' bad'}${r.sure?'':' guess'}" data-k="${k}">
     <input class="qm-n" maxlength="80" value="${esc(r.n)}" placeholder="Qué fue" oninput="QM[${k}].n=this.value" aria-label="Descripción">

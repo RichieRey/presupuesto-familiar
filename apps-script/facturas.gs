@@ -16,6 +16,12 @@
  *  4. Si nada de eso funciona, la factura queda con el nombre y sin monto
  *     para que lo escribas al confirmar.
  *
+ * PDF con clave (ej. el extracto de Coomeva): el script lo abre con la clave
+ * que tú guardas en Configuración del proyecto → Propiedades del script, con
+ * un nombre que empiece por CLAVE_PDF (ej. CLAVE_PDF_COOMEVA). La clave nunca
+ * va escrita en el código. Los adjuntos que se llaman "Boletín" se ignoran.
+ * El extracto de Coomeva se busca por el remitente, no hace falta etiquetarlo.
+ *
  * Nómina: los correos con la etiqueta "Nomina" se leen igual (no importa quién
  * los mande). Del PDF del desprendible saca el neto a pagar y la fecha de pago,
  * y lo deja en la app como ingreso por confirmar. Como el pago llega cerca del
@@ -35,6 +41,7 @@ const CONFIG = {
   ETIQUETA_NOMINA: 'Nomina',               // etiqueta de Gmail con los desprendibles
   NOMINA_INGRESO: 'Ingreso #1 (Ricardo)',  // ingreso de la app donde se anota
   EXTRAS_INGRESO: 'Otros ingresos',        // ahí van las horas extras, aparte del sueldo ('' = no separarlas)
+  REMITENTES: ['coomevaextracto.com'],     // además de la etiqueta, se leen los correos de estos remitentes
   DIAS: 40,                                // solo correos de los últimos N días
   HORA: 7,                                 // hora del activador diario (0-23)
 };
@@ -47,6 +54,7 @@ const PROVEEDORES = [
   { de: /enel\.com|codensa/i,       nombre: 'Luz Enel',             rubro: 'Energía eléctrica' },
   { de: /claro\.com\.co/i,          nombre: 'Claro hogar',          rubro: 'Internet' },
   { de: /epssanitas\.com/i,         nombre: 'Sanitas plan premium', rubro: 'Plan médico y medicamentos' },
+  { de: /coomeva/i,                 nombre: 'Coomeva',              rubro: 'Cooperativa' },
 ];
 const RUBRO_OTROS = 'Otros gastos';
 
@@ -76,6 +84,26 @@ function probarSinGuardar() {
   items.forEach(it => Logger.log(JSON.stringify(it)));
 }
 
+/** Prueba la clave del PDF con el último extracto de Coomeva, sin guardar nada. */
+function probarClavePdf() {
+  if (!clavesPdf_().length) {
+    Logger.log('No hay clave guardada. Ve a Configuración del proyecto → Propiedades del script, agrega ' +
+      'CLAVE_PDF_COOMEVA con la clave del PDF y vuelve a correr esta función.');
+    return;
+  }
+  const res = Gmail.Users.Messages.list('me', { q: 'from:coomevaextracto.com', maxResults: 1 });
+  const m = res && res.messages && res.messages[0];
+  if (!m) { Logger.log('No encontré ningún correo de Coomeva.'); return; }
+  const it = leerCorreo_(Gmail.Users.Messages.get('me', m.id, { format: 'full' }));
+  if (it.v) Logger.log('Listo, la clave sirve: Coomeva %s · vence %s · cuenta en %s/%s (prueba, no se guardó).',
+    '$' + it.v, it.due || '?', it.m + 1, it.y);
+  else if (!ultimoPdf_) Logger.log('No pude abrir el PDF: revisa que la clave guardada sea la correcta.');
+  else {
+    Logger.log('Abrí el PDF pero no encontré el valor a pagar. Copia estas líneas y pásaselas a Claude:');
+    ultimoPdf_.split('\n').filter(l => /pagar|total|valor|fecha|l[ií]mite/i.test(l)).slice(0, 12).forEach(l => Logger.log(l));
+  }
+}
+
 /** Crea el activador diario (borra uno anterior si lo había). */
 function instalarActivador() {
   ScriptApp.getProjectTriggers()
@@ -92,7 +120,8 @@ function buscarNuevas_() {
   const leidos = [];
   [[CONFIG.ETIQUETA, 'g', leerCorreo_], [CONFIG.ETIQUETA_NOMINA, 'n', leerNomina_]].forEach(([etq, pre, leer]) => {
     if (!etq) return;
-    const q = 'label:"' + etq + '" newer_than:' + CONFIG.DIAS + 'd';
+    const de = pre === 'g' ? (CONFIG.REMITENTES || []).map(x => ' OR from:' + x).join('') : '';
+    const q = (de ? '(label:"' + etq + '"' + de + ')' : 'label:"' + etq + '"') + ' newer_than:' + CONFIG.DIAS + 'd';
     let res;
     try { res = Gmail.Users.Messages.list('me', { q: q, maxResults: 50 }); }
     catch (e) { Logger.log('No pude buscar la etiqueta %s: %s', etq, e); return; }
@@ -111,6 +140,7 @@ function buscarNuevas_() {
   return cambios(leidos, antes, Utilities_iso_(new Date()));
 }
 
+let ultimoPdf_ = ''; // texto del último PDF leído (para probarClavePdf)
 function leerCorreo_(msg) {
   const headers = (msg.payload && msg.payload.headers) || [];
   const h = n => { const x = headers.find(z => z.name.toLowerCase() === n); return x ? x.value : ''; };
@@ -123,17 +153,26 @@ function leerCorreo_(msg) {
     texto: textos.join('\n'),
     xmls: xmls,
     pdf: '',
+    asunto: h('subject'),
   };
   let it = armarItem(c);
   // El PDF solo se abre si con el XML y el correo no salió el monto o la fecha.
   if ((!it.src || !it.due) && pdfs.length) {
+    let cerrado = false;
     c.pdf = pdfs.map(id => {
       try {
         const a = Gmail.Users.Messages.Attachments.get('me', msg.id, id);
-        return textoPdf(bytes_(a.data));
+        const t = textoPdf(bytes_(a.data), clavesPdf_());
+        if (t === null) { cerrado = true; return ''; }
+        return t;
       } catch (e) { Logger.log('No pude leer el PDF de %s: %s', msg.id, e); return ''; }
     }).join('\n');
     it = armarItem(c);
+    ultimoPdf_ = c.pdf;
+    if (cerrado && !it.src)
+      Logger.log('El PDF de %s tiene clave y no la pude abrir. Guarda la clave en Configuración del proyecto → ' +
+        'Propiedades del script, con el nombre CLAVE_PDF_%s, y vuelve a correr revisarFacturas.',
+        it.prov, String(it.prov).toUpperCase().replace(/[^A-Z0-9]+/g, '_'));
   }
   return it;
 }
@@ -159,7 +198,7 @@ function recorrerPartes_(p, msgId, textos, xmls, pdfs) {
   const mime = (p.mimeType || '').toLowerCase();
   if (nombre && p.body && p.body.attachmentId) {
     if ((/\.pdf$/.test(nombre) || mime === 'application/pdf') && (p.body.size || 0) < 15e6) {
-      if (pdfs) pdfs.push(p.body.attachmentId);
+      if (pdfs && !/bolet[ií]n/.test(nombre)) pdfs.push(p.body.attachmentId); // el boletín es publicidad
     } else if (xmls && (/\.zip$/.test(nombre) || /\.xml$/.test(nombre))) {
       const a = Gmail.Users.Messages.Attachments.get('me', msgId, p.body.attachmentId);
       const blob = Utilities.newBlob(bytes_(a.data), 'application/octet-stream', nombre);
@@ -274,7 +313,7 @@ function datosXml(xml) {
 /** Valor a pagar escrito en el texto del correo. null si no aparece.
  *  Entre la etiqueta y el número puede haber un salto de línea ("Monto a pagar\n $ $ 59900"). */
 function montoTexto(t) {
-  const re = /(valor\s+a\s+pagar|total\s+a\s+pagar|monto\s+a\s+pagar|valor\s+total\s+a\s+pagar|total\s+factura)(?:[^\d\n]|\n(?=[\s$:*]*\d)){0,40}?(\d[\d.,]*)/gi;
+  const re = /(valor\s+a\s+pagar|total\s+a\s+pagar|monto\s+a\s+pagar|valor\s+total\s+a\s+pagar|total\s+factura|pago\s+total|total\s+a\s+cancelar|valor\s+a\s+cancelar)(?:[^\d\n]|\n(?=[\s$:*]*\d)){0,40}?(\d[\d.,]*)/gi;
   let m;
   while ((m = re.exec(String(t || '')))) {
     const v = numeroCOP(m[2]);
@@ -315,6 +354,13 @@ function fechaTexto(t) {
   return '';
 }
 
+/** Mes escrito en el asunto, ej. "Tu Extracto Coomeva - Fecha: Noviembre 2026" → {y:2026, m:10}. */
+function mesAsunto(a) {
+  const m = /fecha\s*:?\s*([a-záéíóú]{3,})\.?\s+(?:de\s+)?(\d{4})/i.exec(String(a || ''));
+  const n = m && MESES_[m[1].slice(0, 3).toLowerCase()];
+  return n ? { y: +m[2], m: n - 1 } : null;
+}
+
 function proveedorDe(from) {
   const p = PROVEEDORES.find(x => x.de.test(from || ''));
   if (p) return { nombre: p.nombre, rubro: p.rubro };
@@ -338,8 +384,9 @@ function armarItem(c) {
   }
   if (v === null) { const t = montoTexto(c.texto); if (t !== null) { v = t; src = 'texto'; } }
   if (v === null) { const t = montoTexto(pdf); if (t !== null) { v = t; src = 'pdf'; } }
-  if (!due) due = fechaTexto(c.texto) || fechaTexto(pdf) || primeraFechaDespues(pdf, c.fecha);
-  const ref = due ? new Date(due + 'T12:00:00') : c.fecha;
+  const ma = mesAsunto(c.asunto);
+  if (!due) due = fechaTexto(c.texto) || fechaTexto(pdf) || (ma ? '' : primeraFechaDespues(pdf, c.fecha));
+  const ref = due ? new Date(due + 'T12:00:00') : ma ? new Date(ma.y, ma.m, 15, 12) : c.fecha;
   const correo = (/<([^>]+)>/.exec(c.from || '') || [null, c.from || ''])[1].trim().toLowerCase();
   return {
     id: 'g' + c.id,
@@ -538,12 +585,28 @@ function primeraFechaDespues(t, desde) {
 // empresa), no para PDFs escaneados.
 
 /** Texto de un PDF (bytes con o sin signo). '' si no se puede. */
-function textoPdf(bytes) {
+/** Texto de un PDF. Si el PDF tiene clave se prueba sin clave y con las de `claves`;
+ *  si ninguna sirve devuelve null. */
+function textoPdf(bytes, claves) {
   const u = new Uint8Array(bytes.length);
   for (let i = 0; i < bytes.length; i++) u[i] = bytes[i] & 255;
   let s = '';
   for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
   if (s.slice(0, 5) !== '%PDF-') return '';
+  let llave = null;
+  if (/\/Encrypt\s*(\d+\s+\d+\s+R|<<)/.test(s)) {
+    llave = llavePdf_(s, [''].concat(claves || []));
+    if (!llave) return null;
+  }
+  // Con clave, cada parte del PDF se descifra con su propia llave antes de leerla
+  const abrir = (ini, fin, dic, num, gen) => {
+    if (!llave) return { b: u, ini: ini, fin: fin };
+    const L = /\/Length\s+(\d+)(?!\s+\d+\s+R)/.exec(dic);
+    let f = L ? Math.min(fin, ini + +L[1]) : fin;
+    if (!L) while (f > ini && (u[f - 1] === 10 || u[f - 1] === 13)) f--;
+    const d = rc4_(llaveObjeto_(llave, +num, +gen), u.subarray(ini, f));
+    return { b: d, ini: 0, fin: d.length };
+  };
   const paginas = [], cmaps = {};
   const re = /stream\r?\n/g;
   let m, total = 0;
@@ -554,18 +617,23 @@ function textoPdf(bytes) {
     const fin = s.indexOf('endstream', m.index + m[0].length);
     if (fin < 0) break;
     re.lastIndex = fin + 9;
-    const num = (/(\d+)\s+\d+\s+$/.exec(s.slice(Math.max(0, ini - 20), ini)) || [])[1];
+    const nm = /(\d+)\s+(\d+)\s+$/.exec(s.slice(Math.max(0, ini - 20), ini)) || [];
+    const num = nm[1];
+    if (llave && !num) continue; // sin número de objeto no se puede descifrar
     if (dic.indexOf('/FlateDecode') < 0) {
       // Tabla de caracteres guardada sin comprimir (así la deja wkhtmltopdf, el de Siigo)
       if (dic.indexOf('/Filter') < 0 && num) {
-        const crudo = s.slice(m.index + m[0].length, fin);
+        const a = abrir(m.index + m[0].length, fin, dic, num, nm[2]);
+        let crudo = '';
+        for (let i = a.ini; i < a.fin; i += 8192) crudo += String.fromCharCode.apply(null, a.b.subarray(i, Math.min(a.fin, i + 8192)));
         if (crudo.indexOf('begincmap') >= 0) { const cm = leerCMap_(crudo); if (cm) cmaps[num] = cm; }
       }
       continue;
     }
     if (/\/Subtype|\/Length[123]|\/DecodeParms|\/Type\s*\/(XObject|ObjStm|XRef|Metadata|EmbeddedFile|Font)/.test(dic)) continue;
     try {
-      const datos = inflar_(u, m.index + m[0].length + 2, fin); // +2: cabecera zlib
+      const a = abrir(m.index + m[0].length, fin, dic, num, nm[2]);
+      const datos = inflar_(a.b, a.ini + 2, a.fin); // +2: cabecera zlib
       total += datos.length;
       if (total > 5e6) break;
       let c = '';
@@ -578,6 +646,112 @@ function textoPdf(bytes) {
   const letras = letrasPdf_(s, cmaps);
   const todas = Object.keys(cmaps).map(k => cmaps[k]);
   return paginas.map(c => textoPagina_(c, letras, todas)).join('\n');
+}
+
+// ── PDF CON CLAVE ───────────────────────────────────────────────────────────
+// Cifrado estándar de PDF con RC4 (revisiones 2 y 3, de 40 a 128 bits), el que
+// usa el extracto de Coomeva. La clave se toma de las propiedades del script.
+
+const PAD_PDF_ = [0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
+  0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A];
+
+/** Claves guardadas en Propiedades del script con nombre CLAVE_PDF… (nunca en el código). */
+function clavesPdf_() {
+  try {
+    const p = PropertiesService.getScriptProperties().getProperties();
+    return Object.keys(p).filter(k => /^CLAVE_PDF/i.test(k)).map(k => String(p[k]).trim()).filter(Boolean);
+  } catch (e) { Logger.log('No pude leer las propiedades del script: %s', e); return []; }
+}
+
+function md5_(a) {
+  const d = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, Array.from(a, x => (x & 255) > 127 ? (x & 255) - 256 : x & 255));
+  return Array.from(d, x => x & 255);
+}
+function rc4_(llave, datos) {
+  const S = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) S[i] = i;
+  for (let i = 0, j = 0; i < 256; i++) {
+    j = (j + S[i] + llave[i % llave.length]) & 255;
+    const t = S[i]; S[i] = S[j]; S[j] = t;
+  }
+  const out = new Uint8Array(datos.length);
+  for (let k = 0, i = 0, j = 0; k < datos.length; k++) {
+    i = (i + 1) & 255; j = (j + S[i]) & 255;
+    const t = S[i]; S[i] = S[j]; S[j] = t;
+    out[k] = datos[k] ^ S[(S[i] + S[j]) & 255];
+  }
+  return out;
+}
+/** Cadena del diccionario: <hex> o (literal con escapes) → bytes. */
+function cadenaPdf_(dic, nombre) {
+  const i = dic.search(new RegExp('/' + nombre + '\\s*[<(]'));
+  if (i < 0) return [];
+  let k = dic.indexOf(nombre, i) + nombre.length;
+  while (/\s/.test(dic[k])) k++;
+  const out = [];
+  if (dic[k] === '<') {
+    const h = dic.slice(k + 1, dic.indexOf('>', k)).replace(/\s+/g, '');
+    for (let j = 0; j + 1 < h.length; j += 2) out.push(parseInt(h.substr(j, 2), 16));
+    return out;
+  }
+  let prof = 0;
+  for (k++; k < dic.length; k++) {
+    let c = dic[k];
+    if (c === '\\') {
+      c = dic[++k];
+      const esc = { n: 10, r: 13, t: 9, b: 8, f: 12 };
+      if (esc[c] !== undefined) out.push(esc[c]);
+      else if (/[0-7]/.test(c)) { let o = c; while (o.length < 3 && /[0-7]/.test(dic[k + 1])) o += dic[++k]; out.push(parseInt(o, 8) & 255); }
+      else if (c === '\r' || c === '\n') { if (c === '\r' && dic[k + 1] === '\n') k++; }
+      else out.push(c.charCodeAt(0) & 255);
+      continue;
+    }
+    if (c === '(') prof++;
+    if (c === ')') { if (!prof) break; prof--; }
+    out.push(c.charCodeAt(0) & 255);
+  }
+  return out;
+}
+/** Llave del PDF si alguna de las claves sirve; null si no (o si usa otro cifrado, ej. AES). */
+function llavePdf_(s, claves) {
+  const ref = /\/Encrypt\s+(\d+)\s+(\d+)\s+R/.exec(s);
+  let dic = '';
+  if (ref) {
+    const o = new RegExp('(^|[^\\d])' + ref[1] + '\\s+' + ref[2] + '\\s+obj([\\s\\S]*?)endobj').exec(s);
+    dic = o ? o[2] : '';
+  } else {
+    const d = /\/Encrypt\s*(<<[\s\S]*?>>)/.exec(s);
+    dic = d ? d[1] : '';
+  }
+  const num = k => { const m = new RegExp('/' + k + '\\s+(-?\\d+)').exec(dic); return m ? +m[1] : null; };
+  const R = num('R'), V = num('V') || 0, P = num('P') || 0;
+  if (!/\/Standard/.test(dic) || !(R === 2 || R === 3) || V > 2) return null;
+  const n = R === 2 ? 5 : Math.max(5, Math.min(16, Math.floor((num('Length') || 40) / 8)));
+  const O = cadenaPdf_(dic, 'O'), U = cadenaPdf_(dic, 'U');
+  const idm = /\/ID\s*\[\s*<([0-9A-Fa-f\s]*)>/.exec(s);
+  const ID = [];
+  if (idm) { const h = idm[1].replace(/\s+/g, ''); for (let j = 0; j + 1 < h.length; j += 2) ID.push(parseInt(h.substr(j, 2), 16)); }
+  const pB = [P & 255, (P >> 8) & 255, (P >> 16) & 255, (P >>> 24) & 255];
+  const iguales = (a, b, l) => { for (let j = 0; j < l; j++) if (a[j] !== b[j]) return false; return true; };
+  for (const clave of claves) {
+    const pw = [];
+    for (let j = 0; j < String(clave).length && pw.length < 32; j++) pw.push(String(clave).charCodeAt(j) & 255);
+    let h = md5_(pw.concat(PAD_PDF_).slice(0, 32).concat(O.slice(0, 32), pB, ID));
+    if (R >= 3) for (let j = 0; j < 50; j++) h = md5_(h.slice(0, n));
+    const llave = h.slice(0, n);
+    if (R === 2) {
+      if (iguales(Array.from(rc4_(llave, PAD_PDF_)), U, 32)) return llave;
+    } else {
+      let x = rc4_(llave, md5_(PAD_PDF_.concat(ID)));
+      for (let j = 1; j <= 19; j++) x = rc4_(llave.map(b => b ^ j), x);
+      if (iguales(Array.from(x), U, 16)) return llave;
+    }
+  }
+  return null;
+}
+function llaveObjeto_(llave, num, gen) {
+  const h = md5_(llave.concat([num & 255, (num >> 8) & 255, (num >> 16) & 255, gen & 255, (gen >> 8) & 255]));
+  return h.slice(0, Math.min(llave.length + 5, 16));
 }
 
 /** Nombre de letra en la página (/F1) → su tabla de caracteres, cuando se puede saber. */
