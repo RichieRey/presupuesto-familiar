@@ -1,4 +1,4 @@
-const CACHE='presupuesto-rgj-v5';
+const CACHE='presupuesto-rgj-v6';
 const ASSETS=[
   '/presupuesto-familiar/',
   '/presupuesto-familiar/index.html',
@@ -26,7 +26,7 @@ self.addEventListener('fetch',e=>{
         const clone=res.clone();
         caches.open(CACHE).then(c=>c.put(e.request,clone));
         return res;
-      }).catch(()=>caches.match(e.request))
+      }).catch(()=>caches.match(e.request,{ignoreSearch:true})) // ?gasto=1 sin conexión abre la página guardada
     );
   }
 });

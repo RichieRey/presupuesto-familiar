@@ -211,6 +211,13 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 .qa-chips{display:flex;flex-wrap:wrap;gap:6px}
 .qa-chip{padding:6px 10px;border-radius:999px;border:1px solid var(--border);background:#F8FAFC;font-size:12.5px;cursor:pointer;color:var(--text)}
 .qa-chip.sel{background:#1D4ED8;border-color:#1D4ED8;color:#fff}
+.qa-freq{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.qa-fq{display:flex;border:1px solid #BFDBFE;border-radius:10px;background:#EFF6FF;overflow:hidden}
+.qa-fq-go{flex:1;min-width:0;border:none;background:none;padding:7px 8px;text-align:left;cursor:pointer;color:var(--text)}
+.qa-fq-go:active{background:#DBEAFE}
+.qa-fq-l{display:block;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qa-fq-v{display:block;font-size:12px;color:#1D4ED8;font-weight:700}
+.qa-fq-ed{border:none;border-left:1px solid #BFDBFE;background:none;padding:0 9px;cursor:pointer;color:var(--muted);font-size:14px}
 .qa-acts{display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:4px}
 .qa-acts .btn{justify-content:center;padding:12px!important;font-size:15px!important}
 /* Movimientos rápidos del mes */
@@ -377,6 +384,10 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   <form id="qa-sheet" onsubmit="saveQuick();return false" autocomplete="off">
     <h3>Anotar gasto</h3>
     <div class="qa-sub" id="qa-sub"></div>
+    <div id="qa-freq-wrap" style="display:none;flex-direction:column;gap:6px">
+      <label>Frecuentes · un toque y queda anotado</label>
+      <div class="qa-freq" id="qa-freq"></div>
+    </div>
     <input id="qa-amt" inputmode="numeric" placeholder="$ 0" oninput="fmtAmt(this)" aria-label="Monto">
     <div class="qa-chips" id="qa-recent"></div>
     <label for="qa-cat">Categoría</label>
@@ -515,6 +526,30 @@ function removeMov(data,year,m,id){
   mo[x.t][x.i]=Math.max(0,(+mo[x.t][x.i]||0)-(+x.v||0));
   mo.mov.splice(k,1);
   return true;
+}
+
+// Gastos que más se repiten (misma categoría y misma nota), de los dos.
+// Mira todos los años guardados, solo los últimos `days` días. Devuelve
+// [{i,n,v,c,last}] con la nota y el monto de la vez más reciente.
+function freqMovs(data,now,max,days){
+  if(max===undefined)max=6;
+  if(days===undefined)days=120;
+  const cut=(now||Date.now())-days*864e5;
+  const all=[];
+  const take=ms=>{if(ms&&typeof ms==='object')for(let m=0;m<12;m++){const mo=ms[m];if(mo&&Array.isArray(mo.mov))all.push(...mo.mov);}};
+  if(data){take(data.months);if(data.years&&typeof data.years==='object')Object.values(data.years).forEach(y=>y&&take(y.months));}
+  const g={};
+  all.forEach(x=>{
+    if(!x||x.t!=='gas'||!(+x.v>0))return;
+    const i=+x.i;if(!(i>=0&&i<EC))return;
+    const at=Date.parse(x.at);if(isNaN(at)||at<cut)return;
+    const n=String(x.n||'').trim();
+    const k=i+'|'+n.toLowerCase().replace(/\s+/g,' ');
+    const e=g[k]||(g[k]={i,n,v:+x.v,c:0,last:0});
+    e.c++;
+    if(at>=e.last){e.last=at;e.v=+x.v;e.n=n;}
+  });
+  return Object.values(g).filter(e=>e.c>=2).sort((a,b)=>b.c-a.c||b.last-a.last).slice(0,max);
 }
 
 // ── GASTOS FIJOS ──────────────────────────────────────────────────────────
@@ -1294,6 +1329,7 @@ function renderFV(el){
 
 // ── GASTO RÁPIDO (pantalla) ────────────────────────────────────────────────
 let QY=null; // año al que va el gasto (el visible al abrir)
+let FREQ=[]; // gastos frecuentes que se muestran en la hoja abierta
 function recentCats(){try{return(JSON.parse(localStorage.getItem('pf_recent_cats')||'[]')).filter(i=>i>=0&&i<EC).slice(0,4);}catch(e){return[];}}
 function openQuick(){
   QY=+D.year;
@@ -1307,12 +1343,22 @@ function openQuick(){
   const ali=GSI[3]; // Alimentos hogar por defecto
   cat.value=String(rc.length?rc[0]:ali);
   document.getElementById('qa-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===m?'selected':''}>${n} ${QY}</option>`).join('');
+  FREQ=freqMovs(D,Date.now());
+  document.getElementById('qa-freq').innerHTML=FREQ.map((f,k)=>{
+    const lab=f.n||catLabel('gas',f.i);
+    const tip=f.n?`${catLabel('gas',f.i)} · ${f.n}`:lab;
+    return`<div class="qa-fq"><button type="button" class="qa-fq-go" onclick="quickFreq(${k})" title="Anotar ${esc(tip)}">
+      <span class="qa-fq-l">${esc(lab)}</span><span class="qa-fq-v">${fCOP(f.v)}</span></button>
+      <button type="button" class="qa-fq-ed" onclick="editFreq(${k})" aria-label="Cambiar el monto" title="Cambiar el monto">✎</button></div>`;
+  }).join('');
+  document.getElementById('qa-freq-wrap').style.display=FREQ.length?'flex':'none';
   document.getElementById('qa-recent').innerHTML=rc.map(i=>`<button type="button" class="qa-chip" data-i="${i}" onclick="pickChip(${i})">${esc(catLabel('gas',i))}</button>`).join('');
   document.getElementById('qa-amt').value='';
   document.getElementById('qa-note').value='';
   markChip();updQuickSub();
   document.getElementById('qa-ov').classList.add('open');
-  setTimeout(()=>document.getElementById('qa-amt').focus(),50);
+  // Con frecuentes no se abre el teclado de una vez, para que se vean los botones
+  if(!FREQ.length)setTimeout(()=>document.getElementById('qa-amt').focus(),50);
 }
 function closeQuick(){document.getElementById('qa-ov').classList.remove('open');}
 function pickChip(i){document.getElementById('qa-cat').value=String(i);markChip();}
@@ -1336,8 +1382,26 @@ function saveQuick(){
   const v=parseAmt(document.getElementById('qa-amt').value);
   if(!v){toast('Escribe el monto');document.getElementById('qa-amt').focus();return;}
   const i=+document.getElementById('qa-cat').value;
-  const m=+document.getElementById('qa-month').value;
   const n=document.getElementById('qa-note').value.trim().slice(0,80);
+  saveMovNow(i,v,n);
+}
+// Un toque en un frecuente: lo anota con su último monto en el mes elegido
+function quickFreq(k){
+  const f=FREQ[k];if(!f)return;
+  saveMovNow(f.i,f.v,f.n);
+}
+// El lápiz: pasa el frecuente al formulario para cambiar el monto antes de anotar
+function editFreq(k){
+  const f=FREQ[k];if(!f)return;
+  const a=document.getElementById('qa-amt');
+  a.value='$ '+f.v.toLocaleString('es-CO');
+  document.getElementById('qa-cat').value=String(f.i);
+  document.getElementById('qa-note').value=f.n;
+  markChip();
+  a.focus();a.select();
+}
+function saveMovNow(i,v,n){
+  const m=+document.getElementById('qa-month').value;
   const mov={id:newId(),t:'gas',i,v,n,by:whoAmI(),at:new Date().toISOString()};
   const rc=[i,...recentCats().filter(x=>x!==i)].slice(0,4);
   localStorage.setItem('pf_recent_cats',JSON.stringify(rc));
@@ -1619,6 +1683,11 @@ function printView(title){
 
 // ── INIT ───────────────────────────────────────────────────────────────────
 loadD();renderSB();renderC();initTheme();
+// Acceso directo "Gasto rápido" del ícono (manifest.json): abre ?gasto=1
+if(new URLSearchParams(location.search).has('gasto')){
+  history.replaceState(null,'',location.pathname+location.hash);
+  openQuick();
+}
 
 // Register Service Worker
 if('serviceWorker' in navigator){
