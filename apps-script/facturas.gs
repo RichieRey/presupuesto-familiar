@@ -27,6 +27,11 @@
  * y lo deja en la app como ingreso por confirmar. Como el pago llega cerca del
  * 1 del mes, un pago del 25 en adelante cuenta como ingreso del mes siguiente.
  *
+ * Extracto de la Cuenta Nu: una vez al mes llega el PDF con todos los
+ * movimientos (se abre con la cédula, guardada como CLAVE_PDF_NU). El script
+ * saca las salidas y las deja en la app; allá se comparan con lo que ya está
+ * anotado ese mes y solo queda por confirmar lo que faltó. Prueba: probarExtractoNu().
+ *
  * Permisos: solo lectura de Gmail + escribir en tu Firestore. No borra, no
  * marca ni mueve correos.
  *
@@ -41,6 +46,7 @@ const CONFIG = {
   ETIQUETA_NOMINA: 'Nomina',               // etiqueta de Gmail con los desprendibles
   NOMINA_INGRESO: 'Ingreso #1 (Ricardo)',  // ingreso de la app donde se anota
   EXTRAS_INGRESO: 'Otros ingresos',        // ahí van las horas extras, aparte del sueldo ('' = no separarlas)
+  NU_EXTRACTO: 'from:nu.com.co subject:"extracto de tu Cuenta Nu"', // correo mensual con el extracto de Nu
   REMITENTES: ['coomevaextracto.com', 'facturas.tigo.com.co', 'factura.tigo.com.co'], // además de la etiqueta, se leen los correos de estos remitentes
   DIAS: 40,                                // solo correos de los últimos N días
   HORA: 7,                                 // hora del activador diario (0-23)
@@ -77,6 +83,7 @@ function revisarFacturas() {
       (it.recibido || '').slice(0, 10), it.st === 'cero' ? ' (en $0, no se muestra)' : it.st === 'dup' ? ' (no es factura, no se muestra)' : '');
   });
   pasarAKyuby_(false); // si Kyuby falla, el presupuesto ya quedó guardado
+  try { cuadreNu_(false); } catch (e) { Logger.log('Extracto de Nu: %s', e); }
 }
 
 /** Muestra en el registro lo que encontraría, sin guardar nada. */
@@ -1024,6 +1031,221 @@ function cambios(leidos, antes, ahora) {
 }
 
 function Utilities_iso_(d) { return d && typeof d.getTime === 'function' && !isNaN(d.getTime()) ? d.toISOString() : ''; }
+
+// ── EXTRACTO DE LA CUENTA NU (cuadre del mes) ───────────────────────────────
+// Nu manda cada mes un correo con el extracto en PDF (con clave: la cédula).
+// El script lee las salidas de dinero y las guarda en budget/facturas →
+// extractos: { x<idCorreo>: { y, m, movs:[{f,d,v,r}], ... } }. La app las
+// compara con lo anotado ese mes y deja por confirmar solo lo que falta.
+// No se guardan saldos ni números de cuenta.
+
+/** Lee el último extracto de Nu y muestra lo que sacaría, sin guardar nada. */
+function probarExtractoNu() { cuadreNu_(true); }
+
+function cuadreNu_(soloMirar) {
+  const q = CONFIG.NU_EXTRACTO + ' newer_than:' + (soloMirar ? 70 : CONFIG.DIAS) + 'd';
+  const res = Gmail.Users.Messages.list('me', { q: q, maxResults: soloMirar ? 1 : 3 });
+  const msgs = (res && res.messages) || [];
+  if (!msgs.length) { if (soloMirar) Logger.log('No encontré extractos de la Cuenta Nu recientes.'); return; }
+  const ya = soloMirar ? {} : leerExtractos_();
+  msgs.forEach(m => {
+    const key = 'x' + m.id;
+    if (ya[key]) return; // ya está en la app
+    const msg = Gmail.Users.Messages.get('me', m.id, { format: 'full' });
+    const pdf = pdfDe_(msg.payload);
+    if (!pdf) { Logger.log('El correo del extracto de Nu no trae el PDF.'); return; }
+    const a = Gmail.Users.Messages.Attachments.get('me', m.id, pdf.id);
+    const texto = textoPdf(bytes_(a.data), clavesPdf_());
+    if (texto === null) {
+      Logger.log('No pude abrir el extracto de Nu: tiene clave (tu número de cédula). Guárdala en Configuración ' +
+        'del proyecto → Propiedades del script, con el nombre CLAVE_PDF_NU, y vuelve a correr probarExtractoNu.');
+      return;
+    }
+    const mes = mesExtractoNu(pdf.nombre, textoCorreo_(msg.payload), new Date(+msg.internalDate));
+    const r = movsExtractoNu(texto, mes.y);
+    const ext = {
+      y: mes.y, m: mes.m,
+      movs: r.movs.map(x => ({ f: x.f, d: x.d, v: x.v, r: x.r })),
+      total: r.total, cuadra: r.cuadra, otros: r.otros,
+      recibido: Utilities_iso_(new Date(+msg.internalDate)), at: Utilities_iso_(new Date()),
+    };
+    const suma = ext.movs.reduce((s, x) => s + x.v, 0);
+    const nombreMes = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre',
+      'octubre', 'noviembre', 'diciembre'][mes.m] + ' ' + mes.y;
+    if (soloMirar) {
+      Logger.log('Extracto de Nu de %s: %s salidas que cuentan como gasto, por $%s%s.', nombreMes, ext.movs.length, suma,
+        r.otros ? ' (además ' + r.otros + ' movimientos a tus cajitas o rendimientos, que no son gasto)' : '');
+      if (r.cuadra === true) Logger.log('Cuadra con el total de salidas que dice el extracto. Todo bien.');
+      else if (r.cuadra === false) Logger.log('OJO: el extracto dice salidas por $%s y yo sumé $%s.', r.total, r.sumaSalidas);
+      ext.movs.slice(0, 12).forEach(x => Logger.log('  %s · %s · $%s · %s', x.f, x.d, x.v, x.r));
+      if (!ext.movs.length || r.cuadra === false) {
+        Logger.log('No lo leí bien. Copia las líneas de abajo y pásaselas a Claude (los números van tapados con 9):');
+        tapadoExtractoNu(texto).forEach(l => Logger.log(l));
+      }
+      return;
+    }
+    if (!ext.movs.length) {
+      Logger.log('Abrí el extracto de Nu de %s pero no encontré movimientos. Corre probarExtractoNu y pásale el registro a Claude.', nombreMes);
+      return;
+    }
+    guardarExtracto_(key, ext);
+    Logger.log('Extracto de Nu de %s: %s salidas por $%s, listas para cuadrar en la app%s.', nombreMes, ext.movs.length, suma,
+      r.cuadra === false ? ' (OJO: no cuadra con el total del extracto, corre probarExtractoNu)' : '');
+  });
+}
+
+function pdfDe_(p) {
+  if (!p) return null;
+  const n = p.filename || '';
+  if (n && p.body && p.body.attachmentId && (/\.pdf$/i.test(n) || /pdf/i.test(p.mimeType || ''))) return { id: p.body.attachmentId, nombre: n };
+  for (const q of p.parts || []) { const r = pdfDe_(q); if (r) return r; }
+  return null;
+}
+function textoCorreo_(p) {
+  const t = [];
+  (function ir(x) {
+    if (!x) return;
+    const mime = (x.mimeType || '').toLowerCase();
+    if (!x.filename && x.body && x.body.data && /text\/(plain|html)/.test(mime)) {
+      const s = Utilities.newBlob(bytes_(x.body.data)).getDataAsString('UTF-8');
+      t.push(mime === 'text/html' ? quitarHtml(s) : s);
+    }
+    (x.parts || []).forEach(ir);
+  })(p);
+  return t.join('\n');
+}
+function urlFacturasCampo_(campo) { return urlDoc_() + '?mask.fieldPaths=' + campo; }
+function leerExtractos_() {
+  const r = pedir_(urlFacturasCampo_('extractos'));
+  if (r.code === 404) return {};
+  if (r.code !== 200) throw new Error('Firestore (leer extractos) ' + r.code + ': ' + r.body);
+  const d = JSON.parse(r.body);
+  return (d.fields && d.fields.extractos && d.fields.extractos.mapValue && d.fields.extractos.mapValue.fields) || {};
+}
+function guardarExtracto_(key, ext) {
+  const r = pedir_(urlDoc_() + '?updateMask.fieldPaths=extractos.' + key, {
+    method: 'patch',
+    contentType: 'application/json',
+    payload: JSON.stringify({ fields: { extractos: { mapValue: { fields: { [key]: aFirestore(ext) } } } } }),
+  });
+  if (r.code !== 200) throw new Error('Firestore (guardar extracto) ' + r.code + ': ' + r.body);
+}
+
+// Funciones puras del extracto (se prueban en node).
+
+const MESES_NOMBRE_ = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+/** Mes del extracto: del nombre del PDF (…_2026-11.pdf), si no del correo ("extracto de noviembre del 2026"), si no el mes anterior al correo. */
+function mesExtractoNu(nombre, texto, fecha) {
+  let m = /(20\d{2})[-_](\d{2})\.pdf$/i.exec(nombre || '');
+  if (m && +m[2] >= 1 && +m[2] <= 12) return { y: +m[1], m: +m[2] - 1 };
+  m = /extracto\s+de\s+([a-zé]+)\s+(?:del?\s+)?(20\d{2})/i.exec(texto || '');
+  if (m && MESES_NOMBRE_.indexOf(m[1].toLowerCase()) >= 0) return { y: +m[2], m: MESES_NOMBRE_.indexOf(m[1].toLowerCase()) };
+  const d = fecha || new Date();
+  return d.getMonth() ? { y: d.getFullYear(), m: d.getMonth() - 1 } : { y: d.getFullYear() - 1, m: 11 };
+}
+
+// Rubro sugerido según el comercio. Tiene que ser el nombre de un rubro de la app.
+const RUBROS_NU = [
+  [/mercado ?pago|mercadopago|payu|wompi|epayco|placetopay/i, RUBRO_OTROS], // pasarelas: no se sabe qué fue
+  [/uber|didi|cabify|indriver|in driver|taxi|transmilenio|tullave|sitp|picap|beat\b/i, 'Transporte público y taxis'],
+  [/terpel|primax|texaco|esso|biomax|mobil|gasolin|peaje|parqueadero|parking|soat/i, 'Auto (gasolina, mantenimiento, seguro)'],
+  [/rappi|ifood|domicilio|restaurante|crepes|frisby|kfc|mcdonald|burger|el corral|pizza|wok|sushi|presto|juan valdez|starbucks|tostao|oma\b/i, 'Restaurantes'],
+  [/[eé]xito|carulla|\bd1\b|\bara\b|ol[ií]mpica|jumbo|makro|surtimax|alkosto|mercado|supermerc|fruver|panader|carnic|tiendas? |minimercado|isimo|justo y bueno|colsubsidio merc/i, 'Alimentos hogar'],
+  [/droguer|farmac|cruz verde|farmatodo|locatel|sanitas|eps\b|colsanitas|m[eé]dic|cl[ií]nica|laborator/i, 'Plan médico y medicamentos'],
+  [/netflix|spotify|disney|hbo|\bmax\b|prime video|amazon prime|youtube|google one|apple\.com|icloud|paramount|crunchyroll|deezer/i, 'Cable / Streaming'],
+  [/coomeva|bancoomeva/i, 'Cooperativa'],
+  [/enel|codensa/i, 'Energía eléctrica'],
+  [/vanti|gas natural/i, 'Gas'],
+  [/acueducto|eaab/i, 'Agua / Administración'],
+  [/claro|etb|movistar|tigo|wom\b|une\b/i, 'Internet'],
+  [/cine|cinemark|procinal|royal films|teatro|boleta|tuboleta|eticket/i, 'Entretenimiento (cine, paseos, etc.)'],
+  [/falabella|zara|h&m|koaj|arturo calle|studio f|tennis|adidas|nike|bata\b|zapat|ropa/i, 'Ropa y calzado'],
+  [/peluquer|barber|spa\b|gimnasio|smart ?fit|bodytech|spinning/i, 'Cuidado personal (salón, gimnasio)'],
+  [/homecenter|ferreter|easy\b|constructor/i, 'Mantenimiento del hogar'],
+  [/gmf|4x1000|4 x 1000|cuota de manejo|comisi[oó]n|impuesto/i, 'Gastos bancarios'],
+  [/colegio|universidad|matr[ií]cula|pensi[oó]n escolar|papeler|librer/i, 'Otros gastos educativos'],
+];
+function rubroNu(d) {
+  const x = RUBROS_NU.find(r => r[0].test(d || ''));
+  return x ? x[1] : RUBRO_OTROS;
+}
+
+const MES3_ = 'ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic|jan|apr|aug|dec';
+/** Fecha al comienzo de una línea: "05 NOV 2026", "05 nov", "5 de noviembre de 2026", "05/11/2026". */
+function fechaInicioNu_(l, y) {
+  let m = new RegExp('^(\\d{1,2})\\s+(?:de\\s+)?(' + MES3_ + ')[a-zé]*\\.?(?:\\s+(?:de\\s+|del\\s+)?(20\\d{2}))?(?![\\d.,])', 'i').exec(l);
+  if (m) return { f: iso_(m[3] || y, MESES_[m[2].toLowerCase()], m[1]), resto: l.slice(m[0].length).trim() };
+  m = /^(\d{1,2})[\/-](\d{1,2})[\/-](20\d{2}|\d{2})\b/.exec(l);
+  if (m) return { f: iso_(m[3], m[2], m[1]), resto: l.slice(m[0].length).trim() };
+  m = /^(20\d{2})-(\d{2})-(\d{2})\b/.exec(l);
+  if (m) return { f: iso_(m[1], m[2], m[3]), resto: l.slice(m[0].length).trim() };
+  return null;
+}
+/** Valor al final de una línea: "$ 61.300,00", "-$61.300,00", "- 61.300", "+ $ 1.000,50". */
+function valorFinNu_(l) {
+  const m = /([+\-−–]?)\s*\$?\s*([+\-−–]?)\s*\$?\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+,\d{2}|\d{1,3}(?:,\d{3})+\.\d{2})\s*(COP)?\s*$/i.exec(l);
+  if (!m) return null;
+  const signo = m[1] || m[2];
+  return { v: numeroCOP(m[3]), signo: signo ? (signo === '+' ? '+' : '-') : '', resto: l.slice(0, m.index).trim() };
+}
+const BASURA_NU_ = /p[aá]gina|^\d+\s*(de|\/)\s*\d+$|nu\.com\.co|nu colombia|vigilad|superintendencia|^extracto|cuenta nu$|^saldo|^fecha|^descripci[oó]n|^valor|^movimientos?$|^detalle|^concepto|^monto|^tipo de|^\W*$|^(entradas|salidas)$/i;
+const ENTRADA_NU_ = /recib|dep[oó]sit|abono|consignaci|devoluci|reembols|reverso|n[oó]mina|transferencia de |te enviaron|entrada|ingreso/i;
+const SALIDA_NU_ = /compra|pag(o|aste)|envi|transferencia|retiro|d[eé]bito|cobro|impuesto|gmf|4x1000|comisi|cuota|pse|recarga|salida/i;
+const PROPIO_NU_ = /cajita|guardaste|guardado|bolsillo|ahorro programado|rendimiento|inter[eé]s(es)? ganad/i;
+
+/**
+ * Salidas de dinero del texto del extracto.
+ * Devuelve { movs:[{f,d,v,r}], total, sumaSalidas, cuadra, otros }:
+ *  total: el total de salidas que trae el extracto (null si no trae),
+ *  cuadra: si lo leído suma lo mismo que ese total (null si no se puede saber),
+ *  otros: salidas a cajitas propias o rendimientos (no son gasto, no se guardan).
+ */
+function movsExtractoNu(texto, y) {
+  const lineas = String(texto || '').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const movs = [];
+  let fecha = '', sec = '', buf = [], totales = [], sumaSalidas = 0, otros = 0, empezo = false;
+  lineas.forEach(l0 => {
+    let l = l0;
+    const fi = fechaInicioNu_(l, y);
+    if (fi && fi.f) { fecha = fi.f; empezo = true; buf = []; l = fi.resto; if (!l) return; }
+    const tot = /total\s+(?:de\s+)?(entradas|salidas|ingresos|egresos|dinero que (?:entr|sali))/i.exec(l)
+      || /^(entradas|salidas|ingresos|egresos)\b/i.exec(l);
+    if (tot) {
+      sec = /entr|ingres/i.test(tot[1]) ? '+' : '-';
+      const tv = valorFinNu_(l);
+      if (tv && sec === '-') totales.push(tv.v);
+      buf = [];
+      return;
+    }
+    if (/^saldo|saldo (inicial|final|anterior|disponible)/i.test(l)) { buf = []; return; }
+    const val = valorFinNu_(l);
+    if (!val) { if (!BASURA_NU_.test(l)) buf.push(l); return; }
+    if (!empezo || !fecha) { buf = []; return; }
+    const partes = buf.slice(-2);
+    if (val.resto && !BASURA_NU_.test(val.resto)) partes.push(val.resto);
+    buf = [];
+    const d = partes.join(' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    let signo = val.signo || sec;
+    if (!signo) signo = ENTRADA_NU_.test(d) ? '+' : SALIDA_NU_.test(d) ? '-' : '';
+    if (signo !== '-' || !(val.v > 0)) return;
+    sumaSalidas += val.v;
+    if (PROPIO_NU_.test(d)) { otros++; return; }
+    movs.push({ f: fecha, d: d || 'Movimiento Nu', v: val.v, r: rubroNu(d) });
+  });
+  // El extracto puede traer el total del mes, el de cada día o los dos (y el del mes ya suma los días).
+  const todos = totales.reduce((a, b) => a + b, 0);
+  const cuadra = !totales.length ? null
+    : todos === sumaSalidas || todos === 2 * sumaSalidas || totales.indexOf(sumaSalidas) >= 0;
+  const total = !totales.length ? null : cuadra ? sumaSalidas : Math.max.apply(null, totales);
+  return { movs: movs, total: total, sumaSalidas: sumaSalidas, cuadra: cuadra, otros: otros };
+}
+
+/** Las líneas del extracto con los números tapados (para ajustar el lector sin ver cifras). */
+function tapadoExtractoNu(texto) {
+  const l = String(texto || '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const i = l.findIndex(x => new RegExp('^\\d{1,2}\\s+(?:de\\s+)?(' + MES3_ + ')|^\\d{1,2}[\\/-]\\d{1,2}[\\/-]\\d{2}', 'i').test(x));
+  return l.slice(Math.max(0, i - 5), Math.max(0, i - 5) + 60).map(x => x.replace(/\d/g, '9').slice(0, 120));
+}
 
 // ── KYUBY ───────────────────────────────────────────────────────────────────
 // Las mismas facturas pasan a Kyuby (la app de vencimientos), para que el correo
