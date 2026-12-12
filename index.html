@@ -222,6 +222,8 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 .qa-acts .btn{justify-content:center;padding:12px!important;font-size:15px!important}
 .qa-multi-btn{width:100%;padding:9px 10px;border:1px dashed #93C5FD;border-radius:10px;background:#F8FAFC;color:#1D4ED8;font-size:13px;font-weight:600;cursor:pointer;text-align:center}
 .qa-multi-btn:active{background:#EFF6FF}
+.qa-warn{font-size:12px;line-height:1.4;color:#92400E;background:#FFFBEB;border:1px solid #FCD34D;border-radius:10px;padding:8px 10px}
+.qa-warn button{border:none;background:#B45309;color:#fff;border-radius:7px;padding:3px 9px;font-size:12px;font-weight:600;cursor:pointer;margin-left:4px}
 /* Varios gastos de una */
 #qm-ov{display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:61;align-items:flex-end;justify-content:center}
 #qm-ov.open{display:flex}
@@ -406,6 +408,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   <form id="qa-sheet" onsubmit="saveQuick();return false" autocomplete="off">
     <h3>Anotar gasto</h3>
     <div class="qa-sub" id="qa-sub"></div>
+    <div class="qa-warn" style="display:none">Sin cuenta conectada: se guarda solo en este celular y se sube cuando la conectes. <button type="button" onclick="handleDriveClick()">Conectar</button></div>
     <button type="button" class="qa-multi-btn" onclick="openMulti()">📝 Escribir varios de una, como en WhatsApp</button>
     <div id="qa-freq-wrap" style="display:none;flex-direction:column;gap:6px">
       <label>Frecuentes · un toque y queda anotado</label>
@@ -428,6 +431,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   <form id="qm-sheet" onsubmit="saveMulti();return false" autocomplete="off">
     <h3>Anotar varios gastos</h3>
     <div class="qa-sub" id="qm-sub"></div>
+    <div class="qa-warn" style="display:none">Sin cuenta conectada: se guarda solo en este celular y se sube cuando la conectes. <button type="button" onclick="handleDriveClick()">Conectar</button></div>
     <div id="qm-step1" style="display:flex;flex-direction:column;gap:10px">
       <textarea id="qm-text" rows="5" placeholder="carne 25000, pañales 21.000&#10;taxi 15 mil&#10;droguería 32k" aria-label="Gastos en texto"></textarea>
       <div class="qm-hint">Separa con comas o en líneas distintas. Sirve 25000, 25.000, 25 mil o 25k.</div>
@@ -1553,6 +1557,7 @@ function openQuick(){
   document.getElementById('qa-amt').value='';
   document.getElementById('qa-note').value='';
   markChip();updQuickSub();
+  updSessWarn();
   document.getElementById('qa-ov').classList.add('open');
   // Con frecuentes no se abre el teclado de una vez, para que se vean los botones
   if(!FREQ.length)setTimeout(()=>document.getElementById('qa-amt').focus(),50);
@@ -1621,6 +1626,7 @@ function openMulti(text){
   QY=+D.year;
   document.getElementById('qm-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===m?'selected':''}>${n} ${QY}</option>`).join('');
   updMultiSub();
+  updSessWarn();
   document.getElementById('qm-ov').classList.add('open');
   const ta=document.getElementById('qm-text');
   if(typeof text==='string'&&text.trim()){ta.value=text;splitMulti();}
@@ -1698,6 +1704,11 @@ function getPend(){try{const a=JSON.parse(localStorage.getItem(PEND_KEY)||'[]');
 function setPend(a){try{if(a.length)localStorage.setItem(PEND_KEY,JSON.stringify(a));else localStorage.removeItem(PEND_KEY);}catch(e){}}
 function applyPend(data,list){let ch=false;list.forEach(p=>{if(addMov(data,p.y,p.m,p.mov))ch=true;});return ch;}
 let authKnown=false;const authWaiters=[];
+// Aviso en las hojas de gasto cuando ya se sabe que no hay cuenta conectada
+function updSessWarn(){
+  const show=authKnown&&!fsAuth.currentUser;
+  document.querySelectorAll('.qa-warn').forEach(e=>e.style.display=show?'block':'none');
+}
 function authWait(ms){
   if(authKnown)return Promise.resolve();
   return new Promise(r=>{const t=setTimeout(r,ms||8000);authWaiters.push(()=>{clearTimeout(t);r();});});
@@ -1706,7 +1717,7 @@ async function addMovs(list,okMsg){
   setPend(getPend().concat(list));
   applyPend(D,list);saveD(true,true);renderSB();renderC();
   await authWait();
-  if(!fsAuth.currentUser){toast(okMsg);return;}
+  if(!fsAuth.currentUser){toast(okMsg+' · solo en este celular, conecta tu cuenta para subirlo');return;}
   await flushPend(okMsg);
 }
 let flushing=null;
@@ -1806,7 +1817,7 @@ function importData(ev){
 let TT=null;
 function toast(msg){
   const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');
-  if(TT)clearTimeout(TT);TT=setTimeout(()=>t.classList.remove('show'),2500);
+  if(TT)clearTimeout(TT);TT=setTimeout(()=>t.classList.remove('show'),String(msg).length>45?5000:2500);
 }
 
 // ── THEME ──────────────────────────────────────────────────────────────────
@@ -1910,6 +1921,7 @@ let syncTimer=null,unsubBudget=null,firstSnapshot=true;
 
 fsAuth.onAuthStateChanged(user=>{
   authKnown=true;authWaiters.splice(0).forEach(f=>f());
+  updSessWarn();
   if(unsubBudget){unsubBudget();unsubBudget=null;}
   if(user){
     try{const w=(user.displayName||'').split(' ')[0]||(user.email||'').split('@')[0];if(w)localStorage.setItem('pf_who',w);}catch(e){}
