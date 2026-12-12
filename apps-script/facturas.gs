@@ -1042,29 +1042,39 @@ function Utilities_iso_(d) { return d && typeof d.getTime === 'function' && !isN
 // compara con lo anotado ese mes y deja por confirmar solo lo que falta.
 // No se guardan saldos ni números de cuenta.
 
-/** Lee el último extracto de Nu y muestra lo que sacaría, sin guardar nada. */
-function probarExtractoNu() { cuadreNu_(true); }
+/**
+ * Lee TODOS los extractos de Nu del correo y muestra, mes por mes, cuánto salió, si cuadra con el
+ * total del extracto y los gastos más grandes. No guarda nada. Copia el registro y pásaselo a Claude.
+ */
+function probarExtractoNu() { cuadreNu_(true, true); }
 
 /**
- * UNA SOLA VEZ: trae a la app todos los extractos de la Cuenta Nu que haya en tu correo
- * (los meses pasados). En los meses donde no anotaste nada a mano, la app los anota sola;
- * en los demás salen en la tarjeta de cuadre. Los que ya estén en la app no se repiten.
+ * Trae a la app todos los extractos de la Cuenta Nu que haya en tu correo (los meses pasados).
+ * Si ya estaban y ahora se leen distinto (por un arreglo del lector), los reemplaza y la app
+ * rehace ese mes sola. En los meses donde no anotaste nada a mano, la app los anota sola;
+ * en los demás salen en la tarjeta de cuadre.
  */
 function cargarExtractosNu() {
-  const n = cuadreNu_(false, true);
-  Logger.log('Listo: %s extractos nuevos guardados. Abre la app para verlos.', String(n || 0));
+  const n = cuadreNu_(false, true) || { nuevos: 0, cambiados: 0 };
+  Logger.log('Listo: %s extractos nuevos y %s corregidos. Abre la app: en los meses donde no anotaste nada a mano ' +
+    'los gastos se anotan solos; en los demás salen en la tarjeta morada para revisarlos.', String(n.nuevos), String(n.cambiados));
 }
+
+const NOMBRE_MES_NU_ = m => MESES_NOMBRE_[m.m] + ' ' + m.y;
+/** Para comparar lo leído antes con lo leído ahora. */
+const firmaMovsNu_ = movs => JSON.stringify((movs || []).map(x => [x.f, x.d, Math.round(+x.v * 100), x.r]));
 
 function cuadreNu_(soloMirar, todos) {
   const q = CONFIG.NU_EXTRACTO + (todos ? '' : ' newer_than:' + (soloMirar ? 70 : CONFIG.DIAS) + 'd');
   const res = Gmail.Users.Messages.list('me', { q: q, maxResults: todos ? 60 : soloMirar ? 1 : 3 });
   const msgs = (res && res.messages) || [];
-  if (!msgs.length) { if (soloMirar || todos) Logger.log('No encontré extractos de la Cuenta Nu.'); return 0; }
-  let guardados = 0;
+  const n = { nuevos: 0, cambiados: 0 };
+  if (!msgs.length) { if (soloMirar || todos) Logger.log('No encontré extractos de la Cuenta Nu.'); return n; }
   const ya = soloMirar ? {} : leerExtractos_();
+  let resumenMostrado = false;
   msgs.forEach(m => {
     const key = 'x' + m.id;
-    if (ya[key]) return; // ya está en la app
+    if (ya[key] && !todos) return; // ya está en la app
     const msg = Gmail.Users.Messages.get('me', m.id, { format: 'full' });
     const pdf = pdfDe_(msg.payload);
     if (!pdf) { Logger.log('El correo del extracto de Nu no trae el PDF.'); return; }
@@ -1085,35 +1095,43 @@ function cuadreNu_(soloMirar, todos) {
       recibido: Utilities_iso_(new Date(+msg.internalDate)), at: Utilities_iso_(new Date()),
     };
     const suma = ext.movs.reduce((s, x) => s + x.v, 0);
-    const nombreMes = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre',
-      'octubre', 'noviembre', 'diciembre'][mes.m] + ' ' + mes.y;
+    const nombreMes = NOMBRE_MES_NU_(mes);
+    const estado = r.cuadra === true ? 'cuadra con el total del extracto'
+      : r.cuadra === false ? 'OJO: el extracto dice que salieron $' + String(r.total) + ' y yo sumé $' + String(r.sumaSalidas)
+      : 'no encontré el total del extracto';
     if (soloMirar) {
-      Logger.log('Extracto de Nu de %s: %s salidas que cuentan como gasto, por $%s.', nombreMes, String(ext.movs.length), String(suma));
-      if (r.aMi) Logger.log('No cuento %s envíos a tu propio nombre (es plata tuya que pasa a otra cuenta).', String(r.aMi));
-      if (r.otros - r.aMi > 0) Logger.log('Tampoco cuento %s movimientos a tus cajitas o rendimientos.', String(r.otros - r.aMi));
-      if (r.cuadra === true) Logger.log('Cuadra con el total de salidas que dice el extracto. Todo bien.');
-      else if (r.cuadra === false) Logger.log('OJO: el extracto dice salidas por $%s y yo sumé $%s.', String(r.total), String(r.sumaSalidas));
-      else {
-        Logger.log('No encontré en el extracto el total de salidas para comparar. Copia las líneas de abajo y pásaselas a Claude (los números van tapados con 9):');
-        resumenTapadoNu(texto).forEach(l => Logger.log(l));
+      Logger.log('%s: %s gastos por $%s; %s.', nombreMes, String(ext.movs.length), String(suma), estado);
+      if (r.aMi) Logger.log('   No cuento %s envíos a tu propio nombre.', String(r.aMi));
+      if (r.otros - r.aMi > 0) Logger.log('   No cuento %s movimientos a cajitas, CDT o rendimientos.', String(r.otros - r.aMi));
+      ext.movs.slice().sort((p, q2) => q2.v - p.v).slice(0, 5)
+        .forEach(x => Logger.log('   %s · %s · $%s · %s', x.f, x.d, String(x.v), x.r));
+      if (r.cuadra !== true && !resumenMostrado) {
+        resumenMostrado = true;
+        Logger.log('   Resumen de ese extracto (números tapados con 9, sin tus datos personales):');
+        resumenTapadoNu(texto).forEach(l => Logger.log('   | ' + l));
+        if (!ext.movs.length || r.cuadra === false) tapadoExtractoNu(texto).forEach(l => Logger.log('   | ' + l));
       }
-      ext.movs.slice(0, 12).forEach(x => Logger.log('  %s · %s · $%s · %s', x.f, x.d, String(x.v), x.r));
-      if (!ext.movs.length || r.cuadra === false) {
-        Logger.log('No lo leí bien. Copia las líneas de abajo y pásaselas a Claude (los números van tapados con 9):');
-        tapadoExtractoNu(texto).forEach(l => Logger.log(l));
-      }
+      return;
+    }
+    const antes = ya[key] ? deFirestore(ya[key]) : null;
+    if (antes) {
+      if (firmaMovsNu_(antes.movs) === firmaMovsNu_(ext.movs)) return; // se lee igual: no se toca
+      // Se lee distinto que antes: se reemplaza y la app rehace ese mes (ver rev en la app).
+      ext.rev = ext.at;
+      guardarExtracto_(key, ext);
+      n.cambiados++;
+      Logger.log('Extracto de Nu de %s corregido: ahora %s gastos por $%s; %s.', nombreMes, String(ext.movs.length), String(suma), estado);
       return;
     }
     if (!ext.movs.length) {
-      Logger.log('Abrí el extracto de Nu de %s pero no encontré movimientos. Corre probarExtractoNu y pásale el registro a Claude.', nombreMes);
+      Logger.log('Extracto de Nu de %s: no tiene gastos (%s).', nombreMes, estado);
       return;
     }
     guardarExtracto_(key, ext);
-    guardados++;
-    Logger.log('Extracto de Nu de %s: %s salidas por $%s, listas para cuadrar en la app%s.', nombreMes, ext.movs.length, suma,
-      r.cuadra === false ? ' (OJO: no cuadra con el total del extracto, corre probarExtractoNu)' : '');
+    n.nuevos++;
+    Logger.log('Extracto de Nu de %s: %s gastos por $%s; %s.', nombreMes, String(ext.movs.length), String(suma), estado);
   });
-  return guardados;
+  return n;
 }
 
 function pdfDe_(p) {
@@ -1213,7 +1231,7 @@ function valorFinNu_(l) {
 const BASURA_NU_ = /p[aá]gina|^\d+\s*(de|\/)\s*\d+$|nu\.com\.co|nu colombia|vigilad|superintendencia|^extracto|cuenta nu$|^saldo|^fecha|^descripci[oó]n|^valor|^movimientos?$|^detalle|^concepto|^monto|^tipo de|^\W*$|^(entradas|salidas)$/i;
 const ENTRADA_NU_ = /recib|dep[oó]sit|abono|consignaci|devoluci|reembols|reverso|n[oó]mina|transferencia de |te enviaron|entrada|ingreso/i;
 const SALIDA_NU_ = /compra|pag(o|aste)|envi|transferencia|retiro|d[eé]bito|cobro|impuesto|gmf|4x1000|comisi|cuota|pse|recarga|salida/i;
-const PROPIO_NU_ = /cajita|guardaste|guardado|bolsillo|ahorro programado|rendimiento|inter[eé]s(es)? ganad/i;
+const PROPIO_NU_ = /cajita|guardaste|guardado|bolsillo|ahorro programado|rendimiento|inter[eé]s(es)? ganad|\bcdt\b|inversi[oó]n/i;
 
 /**
  * Salidas de dinero del texto del extracto.
@@ -1227,7 +1245,7 @@ const PROPIO_NU_ = /cajita|guardaste|guardado|bolsillo|ahorro programado|rendimi
 function movsExtractoNu(texto, y, propio) {
   const lineas = String(texto || '').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const movs = [];
-  let fecha = '', sec = '', buf = [], totales = [], sumaSalidas = 0, otros = 0, aMi = 0, empezo = false, totPend = '';
+  let fecha = '', sec = '', buf = [], totales = [], cargos = [], sumaSalidas = 0, otros = 0, aMi = 0, empezo = false, totPend = '';
   lineas.forEach(l0 => {
     let l = l0;
     const fi = fechaInicioNu_(l, y);
@@ -1235,11 +1253,18 @@ function movsExtractoNu(texto, y, propio) {
     if (totPend) {
       const pv = fi ? null : valorFinNu_(l);
       const pend = totPend; totPend = '';
-      if (pv && !pv.resto) { if (pend === '-') totales.push(pv.v); return; }
+      if (pv && !pv.resto) { if (pend === '-') totales.push(pv.v); else if (pend === 'c') cargos.push(pv.v); return; }
+    }
+    // Cargos del resumen (4x1000, retiros): pueden ir aparte del total de salidas
+    if (!empezo && /^(impuesto|gmf|costos? por|comisi)/i.test(l)) {
+      const cv = valorFinNu_(l.replace(/4\s*x\s*1000/ig, ''));
+      if (cv && cv.resto) cargos.push(cv.v); else totPend = 'c';
+      return;
     }
     if (fi && fi.f) { fecha = fi.f; empezo = true; buf = []; l = fi.resto; if (!l) return; }
     const tot = /total\s+(?:de\s+)?(entradas|salidas|ingresos|egresos|dinero que (?:entr|sali))/i.exec(l)
-      || /^(entradas|salidas|ingresos|egresos)\b/i.exec(l);
+      || /^(entradas|salidas|ingresos|egresos)\b/i.exec(l)
+      || /^lo que (entr|sali)[oó] (?:a|de) tu cuenta/i.exec(l);
     if (tot) {
       sec = /entr|ingres/i.test(tot[1]) ? '+' : '-';
       const tv = valorFinNu_(l);
@@ -1265,9 +1290,11 @@ function movsExtractoNu(texto, y, propio) {
     movs.push({ f: fecha, d: d || 'Movimiento Nu', v: val.v, r: rubroNu(d) });
   });
   // El extracto puede traer el total del mes, el de cada día o los dos (y el del mes ya suma los días).
-  const todos = totales.reduce((a, b) => a + b, 0);
+  const c = x => Math.round(x * 100);
+  const todos = totales.reduce((a, b) => a + b, 0), carg = cargos.reduce((a, b) => a + b, 0);
+  const iguales = t => c(t) === c(sumaSalidas) || (carg > 0 && (c(t - carg) === c(sumaSalidas) || c(t + carg) === c(sumaSalidas)));
   const cuadra = !totales.length ? null
-    : todos === sumaSalidas || todos === 2 * sumaSalidas || totales.indexOf(sumaSalidas) >= 0;
+    : iguales(todos) || c(todos) === c(2 * sumaSalidas) || totales.some(iguales);
   const total = !totales.length ? null : cuadra ? sumaSalidas : Math.max.apply(null, totales);
   return { movs: movs, total: total, sumaSalidas: sumaSalidas, cuadra: cuadra, otros: otros, aMi: aMi };
 }
@@ -1311,20 +1338,34 @@ function encabezadoNu_(texto) {
   const i = l.findIndex(x => fechaInicioNu_(x, 2000));
   return l.slice(0, i < 0 ? Math.min(40, l.length) : Math.min(i, 60));
 }
-/** El resumen del extracto con los números tapados: el encabezado y las líneas que hablan de
- *  totales, entradas, salidas o saldo, con la línea de abajo (por si el valor va aparte). */
+/** Líneas con datos personales (dirección, cédula, placa, cuenta) y la línea que sigue a sus títulos. */
+const PERSONAL_NU_ = /calle|carrera|\bcra\b|\bcl\b|\bkr\b|avenida|\bav\b|diagonal|transversal|apto|apartamento|edificio|torre|port[oó]n|barrio|conjunto|llamar|\bcc\b|cc-|c\.c|c[eé]dula|placa|n[uú]mero de cuenta|\bnit\b|^hola\b|celular|tel[eé]fono|@/i;
+function sinPersonalesNu_(l) {
+  const out = [];
+  let saltar = false;
+  l.forEach(x => {
+    if (saltar) { saltar = false; return; }
+    if (PERSONAL_NU_.test(x)) { saltar = /placa|n[uú]mero de cuenta|c[eé]dula|^nit\b/i.test(x) && x.split(' ').length <= 4; return; }
+    out.push(x);
+  });
+  return out;
+}
+/** El resumen del extracto con los números tapados: solo los títulos de totales, entradas, salidas,
+ *  saldos y cargos con su valor (si va en la línea de abajo). Sin encabezado ni datos personales. */
 function resumenTapadoNu(texto) {
-  const l = String(texto || '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const out = encabezadoNu_(texto).slice(0, 40);
+  const l = sinPersonalesNu_(String(texto || '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean));
+  const out = [];
   l.forEach((x, i) => {
-    if (out.length < 80 && /total|entrad|salid|saldo|sali[oó]|entr[oó]|resumen/i.test(x)) out.push(x, l[i + 1] || '');
+    if (out.length >= 40 || !/total|entrad|salid|saldo|sali[oó]|entr[oó]|impuesto|costo|comisi/i.test(x)) return;
+    out.push(x);
+    if (!/\$/.test(x) && l[i + 1] && /^[+\-−–]?\s*\$/.test(l[i + 1])) out.push(l[i + 1]);
   });
   return out.map(x => x.replace(/\d/g, '9').slice(0, 120));
 }
 
 /** Las líneas del extracto con los números tapados (para ajustar el lector sin ver cifras). */
 function tapadoExtractoNu(texto) {
-  const l = String(texto || '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const l = sinPersonalesNu_(String(texto || '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean));
   const i = l.findIndex(x => new RegExp('^\\d{1,2}\\s+(?:de\\s+)?(' + MES3_ + ')|^\\d{1,2}[\\/-]\\d{1,2}[\\/-]\\d{2}', 'i').test(x));
   return l.slice(Math.max(0, i - 5), Math.max(0, i - 5) + 60).map(x => x.replace(/\d/g, '9').slice(0, 120));
 }

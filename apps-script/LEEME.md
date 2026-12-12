@@ -77,7 +77,8 @@ mes y muestra solo lo que falta:
   si lo anotaste en el mes de al lado), una factura que entró sola de la misma
   empresa (Sanitas, Coomeva, Vanti...) o que está por confirmar, y un rubro que
   vale justo eso aparte de lo anotado (por ejemplo el arriendo puesto como fijo).
-- No se cuentan las entradas, lo que mandas a tus cajitas ni los rendimientos.
+- No se cuentan las entradas, lo que mandas a tus cajitas o a un CDT, lo que te
+  envías a ti mismo ni los rendimientos.
 - Cada una sale con un rubro sugerido por el comercio. **Anotar** la suma en ese
   mes; **No es gasto** la quita (por ejemplo una plata que le pasaste a alguien y
   te devolvió). Si cambias el rubro, la próxima vez ese comercio sale con el tuyo.
@@ -89,18 +90,19 @@ La clave se guarda una vez, como la de Coomeva:
 2. Propiedad: `CLAVE_PDF_NU` · Valor: tu número de cédula, sin puntos. **Guardar**.
    (Si la clave de Coomeva ya es tu cédula, no hace falta: el script prueba todas
    las `CLAVE_PDF…`.)
-3. Ejecuta `probarExtractoNu`: con el último extracto dice cuántas salidas leyó,
-   si cuadran con el total del extracto y muestra las primeras, sin guardar nada.
-   Si dice que no lo leyó bien, copia las líneas que muestra (los números van
-   tapados) y pásaselas a Claude.
+3. Ejecuta `probarExtractoNu`: mes por mes dice cuántos gastos leyó, si cuadran
+   con lo que el extracto dice que salió de tu cuenta y muestra los más grandes,
+   sin guardar nada. Si algo no cuadra, copia el registro y pásaselo a Claude (las
+   líneas del resumen van con los números tapados y sin tus datos personales).
 
 Solo ve lo que pasó por la Cuenta Nu: el efectivo y otras tarjetas no salen.
 
 ### Los meses pasados
 
 Para traer de una vez todos los extractos que tengas en el correo, ejecuta
-`cargarExtractosNu` una sola vez (los que ya estaban no se repiten). Luego abre la
-app:
+`cargarExtractosNu` (los que ya estaban no se repiten). Si después de un arreglo
+del lector un mes se lee distinto, volver a ejecutarlo lo corrige: la app quita lo
+que había anotado de ese extracto y lo vuelve a hacer. Luego abre la app:
 
 - En un mes donde no anotaste nada a mano (solo fijos y facturas que entraron
   solas), lo que falta se anota solo, con el rubro sugerido.
