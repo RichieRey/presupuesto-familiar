@@ -2232,9 +2232,30 @@ function mesLimpioNu(data,y,m){
   const fx=fijosDe(data,y),fg=fx&&Array.isArray(fx.gas)?fx.gas:[];
   return gas.every((g,i)=>Math.abs(+g||0)<1||(+fg[i]>0&&Math.round(+g)===Math.round(+fg[i])));
 }
-let nuAutoCorriendo=false;
+let nuAutoCorriendo=false,nuRehaciendo=false;
+// Si el script volvió a leer un extracto y salió distinto (trae rev nuevo), primero se quita
+// de ese mes lo que se había anotado de ese extracto y luego se decide de nuevo como si fuera nuevo.
+function nuPorRehacer(){return Object.keys(EXT).filter(k=>/^x[a-z0-9]+$/i.test(k)&&EXT[k]&&EXT[k].rev&&EXT[k].rev!==EXT[k].aplicado);}
+async function rehacerNu(){
+  const ks=nuPorRehacer();if(!ks.length||nuRehaciendo)return;
+  nuRehaciendo=true;
+  try{
+    const quitar=[];
+    ks.forEach(k=>{
+      const e=EXT[k],y=+e.y,m=+e.m,pre=('nu'+k.slice(1)+'x').toLowerCase(),mo=mesDe(D,y,m);
+      ((mo&&mo.mov)||[]).forEach(x=>{if(x&&String(x.id).startsWith(pre))quitar.push({y,m,id:x.id});});
+    });
+    setPend(getPend().filter(p=>!quitar.some(q=>q.id===p.mov.id)));
+    if(quitar.length)await commitMov(data=>{quitar.forEach(q=>removeMov(data,q.y,q.m,q.id));},`Rehice ${ks.length===1?'un mes':ks.length+' meses'} con el extracto de Nu corregido`);
+    const upd={};
+    ks.forEach(k=>{EXT[k].aplicado=EXT[k].rev;upd[`extractos.${k}.aplicado`]=EXT[k].rev;});
+    await FACT_DOC.update(upd).catch(err=>console.error(err));
+  }finally{nuRehaciendo=false;}
+  autoNu();
+}
 function autoNu(){
-  if(nuAutoCorriendo||!D||!fsAuth.currentUser||!budgetListo||!factListo)return;
+  if(nuAutoCorriendo||nuRehaciendo||!D||!fsAuth.currentUser||!budgetListo||!factListo)return;
+  if(nuPorRehacer().length){rehacerNu();return;}
   const ks=Object.keys(EXT).filter(k=>/^x[a-z0-9]+$/i.test(k)&&EXT[k]&&Array.isArray(EXT[k].movs)&&!EXT[k].modo)
     .sort((a,b)=>(+EXT[a].y*12+ +EXT[a].m)-(+EXT[b].y*12+ +EXT[b].m));
   if(!ks.length)return;
