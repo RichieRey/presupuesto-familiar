@@ -32,6 +32,9 @@
  * saca las salidas y las deja en la app; allá se comparan con lo que ya está
  * anotado ese mes y solo queda por confirmar lo que faltó. Prueba: probarExtractoNu().
  *
+ * Bot de Telegram: le escribes "carne 25000, pañales 21000" y lo anota en el
+ * mes actual. Pasos en LEEME.md ("Bot de Telegram"); empieza por conectarTelegram().
+ *
  * Permisos: solo lectura de Gmail + escribir en tu Firestore. No borra, no
  * marca ni mueve correos.
  *
@@ -1574,4 +1577,610 @@ function planKyuby(facturas, items, hechos) {
       data: { status: 'superseded', proveedor: p.prov, origen: 'script' } }));
   });
   return { escrituras: escrituras, log: log };
+}
+
+// ── BOT DE TELEGRAM (anotar gastos escribiéndole al bot) ────────────────────
+// Le escribes al bot "carne 25000, pañales 21000" y queda anotado en el mes
+// actual, en el rubro que la app sugeriría (mismas palabras clave y lo que ya
+// han anotado antes). "borrar el último" lo deshace; "cuánto llevo en mercado"
+// dice lo que va en ese rubro este mes.
+// El token del bot va en Propiedades del script (TELEGRAM_TOKEN), nunca en el
+// código. Solo atiende los chats que se conectaron con el código que da
+// conectarTelegram(); a cualquier otro chat no le contesta nada.
+// Escribe en el mismo documento que la app (budget/rgj), solo en el año que
+// cambia, y solo si nadie lo cambió mientras tanto (si sí, lo vuelve a leer).
+
+const TG = {
+  DESHACER: 10,     // cuántos mensajes se pueden deshacer, uno por uno
+  CODIGO_MIN: 30,   // minutos que sirve el código para conectar un chat
+};
+
+/**
+ * Primera vez (y cada vez que quieras conectar otro celular): deja el bot
+ * escuchando y muestra en el registro el enlace con el código para conectarte.
+ */
+function conectarTelegram() {
+  const bot = botTelegram_();
+  if (!bot) return;
+  const p = PropertiesService.getScriptProperties();
+  let url = String(p.getProperty('TELEGRAM_URL') || '').trim();
+  if (!url) { try { url = ScriptApp.getService().getUrl() || ''; } catch (e) { url = ''; } }
+  if (!/^https:\/\/script\.google(usercontent)?\.com\/.+\/exec$/.test(url)) {
+    Logger.log('Falta la dirección de la app web. Haz Implementar → Nueva implementación → Aplicación web ' +
+      '(Ejecutar como: yo · Acceso: cualquier persona), copia la dirección que termina en /exec y guárdala en ' +
+      'Propiedades del script como TELEGRAM_URL. Luego vuelve a correr conectarTelegram.');
+    return;
+  }
+  let secreto = p.getProperty('TG_SECRETO');
+  if (!secreto) { secreto = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''); p.setProperty('TG_SECRETO', secreto); }
+  borrarActivadorTelegram_();
+  const r = tg_('setWebhook', { url: url + '?k=' + secreto, allowed_updates: ['message'], drop_pending_updates: true });
+  if (!r.ok) { Logger.log('Telegram no aceptó la dirección: %s', r.description || 'sin detalle'); return; }
+  mostrarCodigo_(bot);
+}
+
+/** Muestra un código nuevo para conectar otro celular (ej. el de tu esposa). */
+function codigoTelegram() {
+  const bot = botTelegram_();
+  if (bot) mostrarCodigo_(bot);
+}
+
+/** Dice si el bot está recibiendo bien los mensajes y quién está conectado. */
+function revisarTelegram() {
+  const bot = botTelegram_();
+  if (!bot) return;
+  const chats = chatsTelegram_();
+  const nombres = Object.keys(chats).map(k => chats[k]);
+  Logger.log('Bot: @%s · chats conectados: %s', bot, nombres.length ? nombres.join(', ') : 'ninguno');
+  const poll = ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'leerTelegram');
+  const r = tg_('getWebhookInfo', {});
+  const w = (r && r.result) || {};
+  if (!w.url) {
+    Logger.log(poll ? 'Modo sin webhook: lee los mensajes cada minuto.' : 'El bot no está escuchando: corre conectarTelegram.');
+    return;
+  }
+  Logger.log('Escuchando por webhook · mensajes en espera: %s', w.pending_update_count || 0);
+  if (w.last_error_message) {
+    Logger.log('Último error de Telegram (%s): %s', w.last_error_date ? new Date(w.last_error_date * 1000) : '?', w.last_error_message);
+    Logger.log('Si el error se repite y el bot no contesta, corre usarTelegramSinWebhook (plan B: lee cada minuto).');
+  } else Logger.log('Sin errores.');
+}
+
+/** Plan B si el webhook da problemas: el script lee los mensajes cada minuto. */
+function usarTelegramSinWebhook() {
+  const bot = botTelegram_();
+  if (!bot) return;
+  tg_('deleteWebhook', { drop_pending_updates: false });
+  borrarActivadorTelegram_();
+  ScriptApp.newTrigger('leerTelegram').timeBased().everyMinutes(1).create();
+  Logger.log('Listo: el bot revisa los mensajes cada minuto (puede tardar hasta un minuto en contestar).');
+  if (!Object.keys(chatsTelegram_()).length) mostrarCodigo_(bot);
+}
+
+/** Lo corre el activador del plan B. */
+function leerTelegram() {
+  const p = PropertiesService.getScriptProperties();
+  const r = tg_('getUpdates', { offset: (+p.getProperty('TG_ULTIMO') || 0) + 1, timeout: 0, allowed_updates: ['message'] });
+  if (r && r.ok && r.result && r.result.length) procesarTelegram_(r.result);
+}
+
+/** Telegram manda aquí cada mensaje (app web). */
+function doPost(e) {
+  try {
+    const secreto = PropertiesService.getScriptProperties().getProperty('TG_SECRETO');
+    const k = e && e.parameter && e.parameter.k;
+    if (secreto && k === secreto && e.postData && e.postData.contents) procesarTelegram_([JSON.parse(e.postData.contents)]);
+  } catch (err) {
+    console.error(sinToken_(String((err && err.stack) || err)));
+  }
+  // HtmlService contesta 200 directo; ContentService hace una redirección que Telegram toma como error
+  return HtmlService.createHtmlOutput('ok');
+}
+
+function procesarTelegram_(updates) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) return;
+  try {
+    const p = PropertiesService.getScriptProperties();
+    updates.sort((a, b) => a.update_id - b.update_id).forEach(u => {
+      const ultimo = +p.getProperty('TG_ULTIMO') || 0;
+      if (!u || !(u.update_id > ultimo)) return; // repetido (Telegram reintenta)
+      p.setProperty('TG_ULTIMO', String(u.update_id));
+      const chat = u.message && u.message.chat && u.message.chat.id;
+      try { atenderTelegram_(u); }
+      catch (err) {
+        console.error(sinToken_(String((err && err.stack) || err)));
+        if (chat && chatsTelegram_()[String(chat)]) enviarTelegram_(chat, 'Algo falló y no sé si quedó anotado. Revisa la app antes de repetirlo.');
+      }
+    });
+  } finally { lock.releaseLock(); }
+}
+
+function atenderTelegram_(u) {
+  const msg = u.message;
+  if (!msg || !msg.chat) return;
+  const chat = String(msg.chat.id);
+  const texto = String(msg.text || '').trim();
+  const p = PropertiesService.getScriptProperties();
+  const chats = chatsTelegram_();
+  const orden = ordenTelegram(texto);
+  if (!chats[chat]) {
+    if (orden.tipo !== 'start' || !codigoValido_(orden.arg)) return; // desconocido: silencio
+    chats[chat] = String((msg.from && msg.from.first_name) || 'Telegram').slice(0, 40);
+    p.setProperty('TG_CHATS', JSON.stringify(chats));
+    p.deleteProperty('TG_CODIGO');
+    enviarTelegram_(chat, 'Listo, ' + chats[chat] + ', ya quedaste conectado al presupuesto.\n\n' + AYUDA_TG);
+    return;
+  }
+  const quien = chats[chat];
+  if (!texto) { enviarTelegram_(chat, 'Por ahora solo entiendo texto. Escríbeme algo como: carne 25000, pañales 21000'); return; }
+  if (orden.tipo === 'start' || orden.tipo === 'ayuda') { enviarTelegram_(chat, AYUDA_TG); return; }
+  const hoy = mesHoyTg_();
+
+  if (orden.tipo === 'cuanto') {
+    const r = leerPresupuesto_();
+    enviarTelegram_(chat, r ? textoCuanto(r.data, hoy.y, hoy.m, orden.arg) : SIN_DOC_TG);
+    return;
+  }
+
+  if (orden.tipo === 'borrar') {
+    const hechos = JSON.parse(p.getProperty('TG_HECHOS') || '{}');
+    const pila = hechos[chat] || [];
+    const ult = pila[pila.length - 1];
+    if (!ult) { enviarTelegram_(chat, 'No tengo nada tuyo reciente para borrar.'); return; }
+    const res = cambiarPresupuesto_(data => ({ y: ult.y, quitados: quitarMovsTg(data, ult.y, ult.m, ult.ids) }), r => !r.quitados.length);
+    if (!res) { enviarTelegram_(chat, SIN_DOC_TG); return; }
+    pila.pop(); hechos[chat] = pila; p.setProperty('TG_HECHOS', JSON.stringify(hechos));
+    enviarTelegram_(chat, textoBorrados(res.quitados, ult.m));
+    return;
+  }
+
+  const res = cambiarPresupuesto_(data => {
+    const plan = planGastos(data, texto, hoy.y, hoy.m, 'tg' + u.update_id, quien, new Date().toISOString());
+    aplicarMovsTg(data, hoy.y, hoy.m, plan.movs);
+    return { y: hoy.y, plan: plan };
+  }, r => !r.plan.movs.length);
+  if (!res) { enviarTelegram_(chat, SIN_DOC_TG); return; }
+  if (res.plan.movs.length) {
+    const hechos = JSON.parse(p.getProperty('TG_HECHOS') || '{}');
+    const pila = (hechos[chat] || []).concat([{ y: hoy.y, m: hoy.m, ids: res.plan.movs.map(x => x.id) }]).slice(-TG.DESHACER);
+    hechos[chat] = pila; p.setProperty('TG_HECHOS', JSON.stringify(hechos));
+  }
+  enviarTelegram_(chat, textoAnotados(res.plan, hoy.m));
+}
+
+const SIN_DOC_TG = 'No encontré el presupuesto en la nube. Abre la app una vez con tu cuenta conectada y vuelve a intentar.';
+const AYUDA_TG = 'Escríbeme tus gastos y los anoto en el presupuesto de este mes:\n' +
+  '• carne 25000, pañales 21000\n• taxi 15 mil\n• 25000 mercado D1\n\n' +
+  'También entiendo:\n• borrar el último: quita lo último que anoté\n' +
+  '• cuánto llevo en mercado: lo que va este mes en ese rubro\n• cuánto llevo: el total del mes';
+
+// Lee el presupuesto, aplica el cambio y lo guarda solo si nadie lo tocó en el
+// medio (si alguien sí, vuelve a empezar). nada(r) = true: no hay que guardar.
+function cambiarPresupuesto_(fn, nada) {
+  for (let intento = 0; intento < 4; intento++) {
+    const r = leerPresupuesto_();
+    if (!r) return null;
+    const res = fn(r.data);
+    if (nada && nada(res)) return res;
+    const c = campoAnioTg(r.data, res.y);
+    if (guardarCampoPresupuesto_(c.ruta, c.clave, c.valor, r.updateTime)) return res;
+    Utilities.sleep(300 + 400 * intento);
+  }
+  throw new Error('El presupuesto cambió varias veces seguidas; no se pudo guardar.');
+}
+function urlPresupuesto_() {
+  return 'https://firestore.googleapis.com/v1/projects/' + CONFIG.PROJECT_ID + '/databases/(default)/documents/budget/rgj';
+}
+function leerPresupuesto_() {
+  const r = pedir_(urlPresupuesto_());
+  if (r.code === 404) return null;
+  if (r.code !== 200) throw new Error('Firestore (leer presupuesto) ' + r.code + ': ' + r.body);
+  const d = JSON.parse(r.body);
+  const data = {};
+  Object.keys(d.fields || {}).forEach(k => { data[k] = deFirestore(d.fields[k]); });
+  return { data: data, updateTime: d.updateTime };
+}
+// ruta 'months' o 'years'; clave: el año dentro de years. false = alguien lo cambió primero.
+function guardarCampoPresupuesto_(ruta, clave, valor, updateTime) {
+  const campo = clave ? ruta + '.`' + clave + '`' : ruta;
+  const fields = clave ? { [ruta]: { mapValue: { fields: { [clave]: aFirestore(valor) } } } } : { [ruta]: aFirestore(valor) };
+  const r = pedir_(urlPresupuesto_() + '?updateMask.fieldPaths=' + encodeURIComponent(campo) +
+    '&currentDocument.updateTime=' + encodeURIComponent(updateTime), {
+    method: 'patch', contentType: 'application/json', payload: JSON.stringify({ fields: fields }),
+  });
+  if (r.code === 200) return true;
+  if (r.code === 409 || /FAILED_PRECONDITION|ABORTED/.test(r.body)) return false;
+  throw new Error('Firestore (guardar presupuesto) ' + r.code + ': ' + r.body);
+}
+
+function tg_(metodo, datos) {
+  const token = PropertiesService.getScriptProperties().getProperty('TELEGRAM_TOKEN');
+  if (!token) throw new Error('Falta TELEGRAM_TOKEN en Propiedades del script.');
+  try {
+    const r = UrlFetchApp.fetch('https://api.telegram.org/bot' + token.trim() + '/' + metodo, {
+      method: 'post', contentType: 'application/json', payload: JSON.stringify(datos || {}), muteHttpExceptions: true,
+    });
+    return JSON.parse(r.getContentText() || '{}');
+  } catch (e) {
+    throw new Error(sinToken_(String(e && e.message || e)));
+  }
+}
+function enviarTelegram_(chat, texto) {
+  const r = tg_('sendMessage', { chat_id: chat, text: String(texto).slice(0, 4000) });
+  if (!r.ok) console.error('Telegram no envió: ' + (r.description || '?'));
+}
+function sinToken_(s) {
+  const t = PropertiesService.getScriptProperties().getProperty('TELEGRAM_TOKEN');
+  return t ? String(s).split(t.trim()).join('***') : String(s);
+}
+function botTelegram_() {
+  if (!PropertiesService.getScriptProperties().getProperty('TELEGRAM_TOKEN')) {
+    Logger.log('Falta el token. Ve a ⚙️ Configuración del proyecto → Propiedades del script → Agregar propiedad: ' +
+      'TELEGRAM_TOKEN y de valor el token que te dio BotFather. Guarda y vuelve a correr esta función.');
+    return '';
+  }
+  const r = tg_('getMe', {});
+  if (!r.ok) { Logger.log('Telegram no reconoce el token guardado en TELEGRAM_TOKEN. Revísalo (sin espacios) y vuelve a correr.'); return ''; }
+  return r.result.username;
+}
+function chatsTelegram_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('TG_CHATS') || '{}') || {}; } catch (e) { return {}; }
+}
+function mostrarCodigo_(bot) {
+  let c = '';
+  for (let i = 0; i < 6; i++) c += Math.floor(Math.random() * 10);
+  PropertiesService.getScriptProperties().setProperty('TG_CODIGO', c + '|' + (Date.now() + TG.CODIGO_MIN * 60000));
+  Logger.log('Listo. Desde el celular abre https://t.me/%s?start=%s y toca INICIAR (o búscalo en Telegram como @%s y mándale: /start %s). El código sirve %s minutos.',
+    bot, c, bot, c, TG.CODIGO_MIN);
+}
+function codigoValido_(c) {
+  const g = String(PropertiesService.getScriptProperties().getProperty('TG_CODIGO') || '').split('|');
+  return !!c && g.length === 2 && c === g[0] && Date.now() < +g[1];
+}
+function borrarActivadorTelegram_() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'leerTelegram').forEach(t => ScriptApp.deleteTrigger(t));
+}
+function mesHoyTg_() {
+  const s = Utilities.formatDate(new Date(), 'America/Bogota', 'yyyy-MM').split('-');
+  return { y: +s[0], m: +s[1] - 1 };
+}
+
+// ── Funciones puras del bot (se prueban en node) ──
+
+/** Qué pide el mensaje: start, ayuda, borrar, cuanto o gastos. */
+function ordenTelegram(texto) {
+  const t = normTxt(texto).replace(/^[¿¡"'\s]+/, '');
+  const st = t.match(/^\/start(?:@\w+)?(?:\s+(\S+))?$/);
+  if (st) return { tipo: 'start', arg: st[1] || '' };
+  if (/\d/.test(t)) return { tipo: 'gastos' };
+  if (!t || /^\/?(ayuda|help|hola|buenas|buenos dias|buenas tardes|buenas noches|\?+|que haces|como funciona)\b/.test(t)) return { tipo: 'ayuda' };
+  if (/^\/?(borra|borrar|deshace|deshacer|deshaz|quita|quitar|elimina|eliminar)\b/.test(t)) return { tipo: 'borrar' };
+  const c = t.match(/^\/?(?:cuanto|cuantos|cuanta|total|resumen)\b(.*)$/);
+  if (c) {
+    const arg = c[1].replace(/[?¿!.]/g, ' ')
+      .replace(/^\s*(?:llevo|llevamos|llevan|lleva|van|va|vamos|he gastado|hemos gastado|gastado|gaste|gastamos|se ha ido|se fue|se van)?\s*(?:en|de|del|con)?\s*/, '')
+      .replace(/\s*(?:este|en este|en el|del|el)?\s*mes\s*$/, '').trim();
+    return { tipo: 'cuanto', arg: arg };
+  }
+  return { tipo: 'gastos' };
+}
+
+// Rubros de fábrica, en el mismo orden que la app (index.html, EG). La casilla
+// (k) es la posición en los arreglos guardados; Gas y Cooperativa la tienen fija.
+const RUBROS_TG = [
+  ['Vivienda', ['Alquiler de vivienda']],
+  ['Servicios', ['Agua / Administración', 'Energía eléctrica', ['Gas', 25], 'Celular Ricardo', 'Celular Jeraldine', 'Internet', 'Cable / Streaming']],
+  ['Transporte', ['Transporte público y taxis', 'Auto (gasolina, mantenimiento, seguro)']],
+  ['Alimentos', ['Alimentos hogar', 'Alimentos en horas laborables']],
+  ['Educación', ['Mensualidad escolar y pensiones', 'Otros gastos educativos']],
+  ['Domésticos', ['Mantenimiento del hogar', 'Vigilancia']],
+  ['Vestido/Higiene', ['Higiene personal', 'Ropa y calzado', 'Cuidado personal (salón, gimnasio)']],
+  ['Salud', ['Plan médico y medicamentos']],
+  ['Entretenimiento', ['Entretenimiento (cine, paseos, etc.)', 'Restaurantes']],
+  ['Financiero', ['Gastos bancarios', 'Inversión / Ahorro programado', ['Cooperativa', 26]]],
+  ['Otros', ['Rubro personalizado', 'Otros gastos']],
+];
+/** Rubros con los cambios hechos en la app (D.rubros): [{k,g,l,l0,off}] y EC (casillas). */
+function rubrosTg(r) {
+  r = r && typeof r === 'object' ? r : {};
+  const nom = r.nom && typeof r.nom === 'object' ? r.nom : {};
+  const off = (Array.isArray(r.off) ? r.off : []).map(Number);
+  const lista = [];
+  let n = 0;
+  RUBROS_TG.forEach(g => g[1].forEach(it => {
+    const l0 = Array.isArray(it) ? it[0] : it, k = Array.isArray(it) ? it[1] : n++;
+    const l = String(nom[k] == null ? '' : nom[k]).replace(/\s+/g, ' ').trim() || l0;
+    lista.push({ k: k, g: g[0], l: l, l0: l0, off: off.indexOf(k) >= 0 });
+  }));
+  const usadas = new Set(lista.map(x => x.k));
+  (Array.isArray(r.nue) ? r.nue : []).forEach(x => {
+    const k = x && +x.k, l = x && String(x.l == null ? '' : x.l).replace(/\s+/g, ' ').trim();
+    if (!Number.isInteger(k) || k < 0 || k > 999 || usadas.has(k) || !l) return;
+    usadas.add(k);
+    lista.push({ k: k, g: String(x.g || ''), l: l, l0: l, off: off.indexOf(k) >= 0 });
+  });
+  const EC = lista.reduce((m, x) => Math.max(m, x.k + 1), 0);
+  return { lista: lista, EC: EC };
+}
+function catIdxTg(R, label) {
+  const orden = R.lista.filter(x => !x.off).concat(R.lista.filter(x => x.off));
+  for (const x of orden) if (x.l === label) return x.k;
+  for (const x of orden) if (x.l0 === label) return x.k;
+  return -1;
+}
+function nombreRubroTg(R, k) {
+  const x = R.lista.find(r => r.k === +k);
+  return x ? x.l : 'Rubro ' + k;
+}
+
+// Separar el texto: copia de la app (index.html → "VARIOS GASTOS DE UNA").
+// Si cambias algo allá, cámbialo aquí igual (la prueba test-telegram compara las dos).
+function normTxt(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim(); }
+const MULT = { k: 1e3, mil: 1e3, miles: 1e3, luca: 1e3, lucas: 1e3, barra: 1e3, barras: 1e3,
+  millon: 1e6, millones: 1e6, palo: 1e6, palos: 1e6 };
+function numTok(s) {
+  s = String(s);
+  const parts = s.split(/[.,]/);
+  if (parts.length === 1) return +s;
+  const last = parts[parts.length - 1];
+  if (parts.slice(1).every(p => p.length === 3) && parts[0].length <= 3) return +parts.join('');
+  return +(parts.slice(0, -1).join('') + '.' + last);
+}
+const AMT_RE = /(?<![a-zÀ-ɏ\d/:])\$?\s?(\d+(?:[.,]\d+)*)(?:\s?(k|mil(?:es)?|lucas?|barras?|millones|millon|millón|palos?))?(?![a-zÀ-ɏ\d/:])/gi;
+function findAmts(seg) {
+  const out = []; let mt;
+  AMT_RE.lastIndex = 0;
+  while ((mt = AMT_RE.exec(seg))) {
+    const u = mt[2] ? normTxt(mt[2]) : '';
+    let v = numTok(mt[1]);
+    if (u) v *= MULT[u] || 1;
+    out.push({ v: Math.round(v), start: mt.index, end: mt.index + mt[0].length, mult: !!u });
+  }
+  return out;
+}
+const FILL_START = /^(?:(?:y|e|mas|más|en|de|del|por|para|gaste|gasté|compre|compré|pague|pagué|pago|gasto|pesos|cop)(?:\s+|$)|[+\-:=$.,]\s*)+/i;
+const FILL_END = /(?:(?:^|\s+)(?:y|e|en|de|del|por|para|pesos|cop)|\s*[.:;,\-=+$])+$/i;
+function cleanDesc(s) {
+  let t = String(s).replace(/\s+/g, ' ').trim();
+  let prev;
+  do { prev = t; t = t.replace(FILL_START, '').replace(FILL_END, '').trim(); } while (t !== prev);
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
+}
+function stripWa(line) {
+  return line
+    .replace(/^\s*\[[^\]]{4,40}\]\s*[^:\n]{1,40}:\s*/, '')
+    .replace(/^\s*\d{1,2}\/\d{1,2}\/\d{2,4},?\s+\d{1,2}:\d{2}[^-\n]{0,15}-\s*[^:\n]{1,40}:\s*/, '');
+}
+function splitExpenses(text) {
+  const items = [];
+  const lines = String(text || '').split(/\r?\n/).map(stripWa);
+  const segs = [];
+  lines.forEach(l => l.split(/;|(?<!\d),|,(?!\d)|\s\+\s|•/).forEach(s => { s = s.replace(/^\s*[-*]\s+/, '').trim(); if (s) segs.push(s); }));
+  let pend = [], prevAmtFirst = false;
+  segs.forEach(seg => {
+    let am = findAmts(seg);
+    if (am.length > 1 && am.some(a => a.v >= 100)) am = am.filter(a => a.v >= 100 || a.mult);
+    if (!am.length) {
+      const n = cleanDesc(seg); if (!n) return;
+      if (prevAmtFirst && !pend.length && items.length) { const it = items[items.length - 1]; it.n = it.n ? it.n + ', ' + n.toLowerCase() : n; return; }
+      pend.push(n); return;
+    }
+    if (am.length === 1 && !am[0].mult && am[0].v > 0 && am[0].v < 100) am[0].v *= 1000;
+    const pieces = []; let p = 0;
+    am.forEach(a => { pieces.push(seg.slice(p, a.start)); p = a.end; });
+    const tail = seg.slice(p);
+    const first = cleanDesc(pieces[0]);
+    const out = [];
+    if (!first) {
+      am.forEach((a, k) => out.push({ n: cleanDesc(k + 1 < am.length ? pieces[k + 1] : tail), v: a.v }));
+      prevAmtFirst = true;
+    } else {
+      am.forEach((a, k) => {
+        let n = cleanDesc(pieces[k]);
+        if (k === am.length - 1) { const t = cleanDesc(tail); if (t) n = n ? n + ' ' + t.charAt(0).toLowerCase() + t.slice(1) : t; }
+        out.push({ n: n, v: a.v });
+      });
+      prevAmtFirst = false;
+    }
+    if (pend.length) {
+      const pre = pend.join(', '); pend = [];
+      out[0].n = out[0].n ? pre + ', ' + out[0].n.charAt(0).toLowerCase() + out[0].n.slice(1) : pre;
+    }
+    items.push.apply(items, out);
+  });
+  pend.forEach(n => items.push({ n: n, v: 0 }));
+  return items.filter(x => x.n || x.v);
+}
+// Palabras clave → rubro: copia de CAT_KW de la app.
+const CAT_KW_TG = [
+  ['Alimentos en horas laborables', ['almuerzo', 'corrientazo', 'desayuno', 'onces', 'tinto', 'merienda']],
+  ['Restaurantes', ['restaurante', 'domicilio', 'rappi', 'ifood', 'pizza', 'hamburguesa', 'perro caliente', 'comida rapida', 'helado', 'cena', 'asadero', 'frisby', 'kfc', 'mcdonald', 'crepes', 'sushi']],
+  ['Alimentos hogar', ['mercado', 'carne', 'pollo', 'pescado', 'cerdo', 'res', 'arroz', 'leche', 'huevo', 'pan', 'fruta', 'verdura', 'queso', 'papa', 'aceite', 'azucar', 'cafe', 'granos', 'frijol', 'lenteja', 'pasta', 'atun', 'salchicha', 'jamon', 'yogur', 'avena', 'cereal', 'mecato', 'galleta', 'gaseosa', 'jugo', 'tomate', 'cebolla', 'platano', 'fruver', 'plaza', 'tienda', 'd1', 'ara', 'exito', 'olimpica', 'jumbo', 'carulla', 'makro', 'isimo', 'surtimax', 'colsubsidio', 'justo y bueno', 'carniceria', 'panaderia', 'abarrotes', 'viveres', 'compras']],
+  ['Transporte público y taxis', ['taxi', 'uber', 'didi', 'cabify', 'indriver', 'indrive', 'picap', 'bus', 'buseta', 'transmilenio', 'tm', 'sitp', 'pasaje', 'tullave', 'metro', 'colectivo']],
+  ['Auto (gasolina, mantenimiento, seguro)', ['gasolina', 'tanqueo', 'tanqueada', 'acpm', 'parqueadero', 'parqueo', 'peaje', 'soat', 'tecnomecanica', 'mecanico', 'llanta', 'lavado carro', 'lavada carro', 'moto']],
+  ['Higiene personal', ['panal', 'pañal', 'papel higienico', 'jabon', 'shampoo', 'champu', 'crema dental', 'pasta dental', 'cepillo de dientes', 'desodorante', 'toalla higienica', 'toallas higienicas', 'toallitas', 'panitos', 'pañitos', 'crema', 'talco', 'afeitar', 'cuchilla', 'protector']],
+  ['Mantenimiento del hogar', ['detergente', 'suavizante', 'cloro', 'limpido', 'varsol', 'jabon loza', 'lavaloza', 'escoba', 'trapero', 'bombillo', 'ferreteria', 'plomero', 'arreglo', 'reparacion', 'aseo']],
+  ['Ropa y calzado', ['ropa', 'zapato', 'tenis', 'camisa', 'camiseta', 'pantalon', 'jean', 'vestido', 'media', 'chaqueta', 'buzo', 'pijama', 'sandalia', 'bota']],
+  ['Cuidado personal (salón, gimnasio)', ['peluqueria', 'corte de pelo', 'motilada', 'barberia', 'salon', 'manicure', 'pedicure', 'unas', 'uñas', 'gimnasio', 'gym', 'spa', 'depilacion']],
+  ['Plan médico y medicamentos', ['drogueria', 'farmacia', 'medicamento', 'medicina', 'remedio', 'pastilla', 'acetaminofen', 'ibuprofeno', 'jarabe', 'cita medica', 'eps', 'copago', 'consulta', 'odontologo', 'dentista', 'laboratorio', 'examen', 'vacuna', 'pediatra', 'medico', 'cruz verde', 'farmatodo', 'la rebaja']],
+  ['Mensualidad escolar y pensiones', ['pension', 'colegio', 'jardin', 'matricula', 'mensualidad']],
+  ['Otros gastos educativos', ['utiles', 'cuaderno', 'libro', 'fotocopia', 'impresion', 'curso', 'papeleria', 'uniforme']],
+  ['Cable / Streaming', ['netflix', 'spotify', 'disney', 'hbo', 'max', 'prime video', 'amazon prime', 'youtube premium', 'streaming', 'directv', 'paramount', 'crunchyroll', 'apple tv']],
+  ['Entretenimiento (cine, paseos, etc.)', ['cine', 'paseo', 'parque', 'piscina', 'concierto', 'boleta', 'juguete', 'cerveza', 'trago', 'fiesta', 'bolos', 'teatro', 'salida']],
+  ['Internet', ['internet', 'wifi']],
+  ['Energía eléctrica', ['luz', 'energia', 'enel', 'codensa']],
+  ['Gas', ['gas', 'gas natural', 'recibo del gas', 'vanti', 'pipeta', 'cilindro']],
+  ['Agua / Administración', ['administracion', 'acueducto', 'recibo agua', 'recibo del agua']],
+  ['Alquiler de vivienda', ['arriendo', 'alquiler']],
+  ['Gastos bancarios', ['cuota de manejo', 'comision', '4x1000', '4 x mil', 'gmf', 'banco']],
+  ['Inversión / Ahorro programado', ['ahorro', 'inversion', 'cdt']],
+  ['Otros gastos', ['regalo', 'mascota', 'perro', 'gato', 'veterinario', 'concentrado', 'donacion', 'propina']],
+];
+// Igual que la app: las palabras clave apuntan al rubro de fábrica (aunque le cambien el nombre)
+const CAT_KW_K = (() => { const R = rubrosTg(null); return CAT_KW_TG.map(a => [catIdxTg(R, a[0]), a[1].map(normTxt)]).filter(a => a[0] >= 0); })();
+function kwCat(nn) {
+  const words = nn.split(/[^a-z0-9ñ]+/).filter(Boolean);
+  let best = -1, bestLen = 0;
+  CAT_KW_K.forEach(([i, ws]) => ws.forEach(w => {
+    let hit;
+    if (w.includes(' ')) hit = (' ' + nn + ' ').includes(' ' + w + ' ') || (' ' + nn).includes(' ' + w);
+    else hit = words.some(x => x === w || (w.length >= 4 && x.startsWith(w)) || (x.length >= 4 && w.startsWith(x) && x.length >= w.length - 2));
+    if (hit && w.length > bestLen) { best = i; bestLen = w.length; }
+  }));
+  return best;
+}
+function noteHistory(data, EC) {
+  const cnt = {};
+  const take = ms => {
+    if (ms && typeof ms === 'object') for (let m = 0; m < 12; m++) {
+      const mo = ms[m]; if (mo && Array.isArray(mo.mov)) mo.mov.forEach(x => {
+        if (!x || x.t !== 'gas' || !x.n) return; const i = +x.i; if (!(i >= 0 && i < EC)) return;
+        const k = normTxt(x.n); (cnt[k] || (cnt[k] = {}))[i] = (cnt[k][i] || 0) + 1;
+      });
+    }
+  };
+  if (data) { take(data.months); if (data.years && typeof data.years === 'object') Object.keys(data.years).forEach(y => data.years[y] && take(data.years[y].months)); }
+  const h = {};
+  Object.keys(cnt).forEach(k => { h[k] = +Object.keys(cnt[k]).map(i => [i, cnt[k][i]]).sort((a, b) => b[1] - a[1])[0][0]; });
+  return h;
+}
+function guessCat(n, hist, R) {
+  const nn = normTxt(n);
+  if (nn && hist && hist[nn] !== undefined) return { i: hist[nn], sure: true };
+  const k = kwCat(nn);
+  if (k >= 0) return { i: k, sure: true };
+  if (hist) {
+    const ws = nn.split(' ').filter(w => w.length >= 3);
+    for (const hk of Object.keys(hist)) { if (hk.split(' ').some(w => ws.includes(w))) return { i: hist[hk], sure: true }; }
+  }
+  return { i: catIdxTg(R, 'Otros gastos'), sure: false };
+}
+
+/** Del texto salen los gastos para anotar: {movs, sinMonto, dudosos}. */
+function planGastos(data, texto, y, m, base, quien, at) {
+  const R = rubrosTg(data && data.rubros);
+  const hist = noteHistory(data, R.EC);
+  const otros = catIdxTg(R, 'Otros gastos');
+  const movs = [], sinMonto = [], dudosos = [];
+  splitExpenses(texto).forEach((x, k) => {
+    if (!(x.v > 0)) { if (x.n) sinMonto.push(x.n); return; }
+    let g = guessCat(x.n, hist, R);
+    const r = R.lista.find(z => z.k === g.i);
+    if (!r || r.off) g = { i: otros, sure: false }; // rubro escondido en la app
+    const n = String(x.n || 'Gasto').trim().slice(0, 80);
+    if (!g.sure) dudosos.push(n);
+    movs.push({ id: base + '_' + k, t: 'gas', i: g.i, v: x.v, n: n, by: quien, at: at });
+  });
+  return { movs: movs, sinMonto: sinMonto, dudosos: dudosos, rubros: R };
+}
+
+function emptyMonthTg(EC) { return { ing: [0, 0, 0], gas: new Array(EC).fill(0), deu: [0, 0, 0, 0, 0], mov: [] }; }
+function normMonthTg(mo, EC) {
+  const e = emptyMonthTg(EC);
+  if (!mo || typeof mo !== 'object') return e;
+  ['ing', 'gas', 'deu'].forEach(k => {
+    if (!Array.isArray(mo[k])) mo[k] = e[k];
+    else for (let i = 0; i < e[k].length; i++) if (!(typeof mo[k][i] === 'number')) mo[k][i] = +mo[k][i] || 0;
+  });
+  if (!Array.isArray(mo.mov)) mo.mov = [];
+  return mo;
+}
+// El año visible en la app vive en data.months; los demás en data.years["AAAA"].
+function esAnioActivoTg(data, y) { return !data.year || +data.year === +y; }
+function mesTg(data, y, m) {
+  const EC = rubrosTg(data.rubros).EC;
+  let ms;
+  if (esAnioActivoTg(data, y)) ms = data.months = data.months && typeof data.months === 'object' ? data.months : {};
+  else {
+    if (!data.years || typeof data.years !== 'object') data.years = {};
+    const k = String(y);
+    if (!data.years[k] || typeof data.years[k] !== 'object') {
+      const months = {}; for (let i = 0; i < 12; i++) months[i] = emptyMonthTg(EC);
+      data.years[k] = { ai: 0, months: months, fixed: { ing: [0, 0, 0], gas: new Array(EC).fill(0), deu: [0, 0, 0, 0, 0] } };
+    }
+    if (!data.years[k].months || typeof data.years[k].months !== 'object') data.years[k].months = {};
+    ms = data.years[k].months;
+  }
+  ms[m] = normMonthTg(ms[m], EC);
+  return ms[m];
+}
+function campoAnioTg(data, y) {
+  if (esAnioActivoTg(data, y)) return { ruta: 'months', clave: '', valor: data.months };
+  return { ruta: 'years', clave: String(y), valor: data.years[String(y)] };
+}
+// Igual que addMov / removeMov de la app (un id repetido no suma dos veces)
+function aplicarMovsTg(data, y, m, movs) {
+  if (!movs.length) return 0;
+  const mo = mesTg(data, y, m);
+  let n = 0;
+  movs.forEach(mov => {
+    if (mo.mov.some(x => x && x.id === mov.id)) return;
+    const base = +mo[mov.t][mov.i] || 0;
+    mo[mov.t][mov.i] = base - Math.min(base, +mov.r || 0) + (+mov.v || 0);
+    mo.mov.push(mov); n++;
+  });
+  return n;
+}
+function quitarMovsTg(data, y, m, ids) {
+  const mo = mesTg(data, y, m);
+  const out = [];
+  ids.forEach(id => {
+    const k = mo.mov.findIndex(x => x && x.id === id);
+    if (k < 0) return;
+    const x = mo.mov[k];
+    mo[x.t][x.i] = Math.max(0, (+mo[x.t][x.i] || 0) - (+x.v || 0)) + (+x.r || 0);
+    mo.mov.splice(k, 1);
+    out.push(x);
+  });
+  return out;
+}
+
+function pesosTg(v) {
+  const n = Math.round(Math.abs(+v || 0)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return (v < 0 ? '-$' : '$') + n;
+}
+function textoAnotados(plan, m) {
+  const R = plan.rubros, mes = MESES_NOMBRE_[m];
+  if (!plan.movs.length) {
+    return plan.sinMonto.length
+      ? 'No vi el valor de: ' + plan.sinMonto.join(', ') + '. Escríbelo con el número, por ejemplo: carne 25000'
+      : 'No entendí. Escríbeme algo como: carne 25000, pañales 21000';
+  }
+  const dud = new Set(plan.dudosos);
+  const lineas = plan.movs.map(x => '• ' + x.n + ' ' + pesosTg(x.v) + ' → ' + nombreRubroTg(R, x.i) + (dud.has(x.n) ? ' (no supe el rubro)' : ''));
+  let t = 'Anotado en ' + mes + ':\n' + lineas.join('\n');
+  if (plan.movs.length > 1) t += '\nTotal: ' + pesosTg(plan.movs.reduce((s, x) => s + x.v, 0));
+  if (plan.sinMonto.length) t += '\n\nNo vi el valor de: ' + plan.sinMonto.join(', ') + '. Eso no lo anoté.';
+  t += '\n\nSi algo quedó mal, escribe "borrar el último" o cámbialo en la app.';
+  return t;
+}
+function textoBorrados(quitados, m) {
+  if (!quitados.length) return 'Eso ya no estaba en el presupuesto (lo cambiaron o borraron desde la app).';
+  return 'Borré de ' + MESES_NOMBRE_[m] + ':\n' + quitados.map(x => '• ' + x.n + ' ' + pesosTg(x.v)).join('\n');
+}
+/** "cuánto llevo en mercado" → lo que va en ese rubro; sin rubro → total del mes. */
+function textoCuanto(data, y, m, arg) {
+  const R = rubrosTg(data && data.rubros);
+  const yy = esAnioActivoTg(data, y) ? data : (data.years && data.years[String(y)]);
+  const mo = yy && yy.months && yy.months[m];
+  const gas = mo && Array.isArray(mo.gas) ? mo.gas : [];
+  const val = k => +gas[k] || 0;
+  const mes = MESES_NOMBRE_[m];
+  if (!arg) {
+    const total = R.lista.reduce((s, x) => s + val(x.k), 0);
+    const top = R.lista.filter(x => val(x.k) > 0).sort((a, b) => val(b.k) - val(a.k)).slice(0, 5);
+    return 'En ' + mes + ' llevan ' + pesosTg(total) + ' en gastos.' +
+      (top.length ? '\nLo más alto:\n' + top.map(x => '• ' + x.l + ': ' + pesosTg(val(x.k))).join('\n') : '');
+  }
+  const q = normTxt(arg);
+  let r = R.lista.find(x => normTxt(x.l) === q) ||
+    R.lista.find(x => !x.off && (normTxt(x.l).indexOf(q) >= 0 || (q.length >= 4 && q.indexOf(normTxt(x.l)) >= 0)));
+  if (!r) {
+    const g = guessCat(arg, noteHistory(data, R.EC), R);
+    if (g.sure) r = R.lista.find(x => x.k === g.i);
+  }
+  if (!r) return 'No encontré un rubro para "' + arg + '". Prueba con el nombre como sale en la app, por ejemplo: cuánto llevo en restaurantes';
+  const notas = ((mo && mo.mov) || []).filter(x => x && x.t === 'gas' && +x.i === r.k).length;
+  return 'En ' + r.l + ' llevan ' + pesosTg(val(r.k)) + ' en ' + mes + (notas ? ' (' + notas + (notas === 1 ? ' gasto anotado)' : ' gastos anotados)') : '') + '.';
 }
