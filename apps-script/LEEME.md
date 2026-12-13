@@ -130,6 +130,72 @@ existe en Kyuby, lo crea (por ejemplo "Agua"). La nómina nunca va a Kyuby.
 - Si Kyuby falla, el presupuesto igual queda guardado y el registro dice por qué.
 - Para no pasar nada a Kyuby, deja `KYUBY.PROJECT_ID: ''`.
 
+## Bot de Telegram (anotar gastos escribiendo)
+
+Le escribes al bot como en WhatsApp y queda anotado en el presupuesto del mes
+actual, en el rubro que la app sugeriría (mismas palabras clave y lo que ya han
+anotado antes). Corre en este mismo script, gratis, sin servidor aparte.
+
+- `carne 25000, pañales 21000` → anota los dos y te dice en qué rubro quedó cada uno.
+- `taxi 15 mil`, `25000 mercado D1`, varias líneas o un mensaje copiado de WhatsApp: igual que "Escribir varios de una" en la app.
+- `borrar el último` → quita lo último que anotaste por el bot (si lo repites, va quitando los anteriores).
+- `cuánto llevo en mercado` → lo que va este mes en ese rubro. `cuánto llevo` → el total del mes.
+
+Lo que no supo clasificar queda en "Otros gastos" y el bot te lo dice; lo
+cambias en la app como cualquier gasto.
+
+### Ponerlo a andar (una sola vez)
+
+1. **Crear el bot.** En Telegram busca **@BotFather** (el que tiene el chulito azul),
+   mándale `/newbot`, ponle un nombre (ej. "Presupuesto casa") y un usuario que
+   termine en `bot` (ej. `presupuesto_richie_bot`). Te responde con un **token**
+   (una clave larga con dos puntos). Cópialo y no se lo mandes a nadie.
+2. **Pegar el script nuevo.** En script.google.com abre el proyecto, borra todo
+   `Código.gs`, pega `facturas.gs` y guarda. `appsscript.json` no hace falta tocarlo.
+3. **Guardar el token.** ⚙️ **Configuración del proyecto** → **Propiedades del script**
+   → **Agregar propiedad del script**: Propiedad `TELEGRAM_TOKEN`, Valor el token. **Guardar**.
+4. **Publicar la app web.** Arriba a la derecha: **Implementar → Nueva implementación**.
+   En el engranaje de "Seleccionar tipo" elige **Aplicación web**. Ejecutar como: **Yo**.
+   Quién tiene acceso: **Cualquier usuario**. **Implementar** (si pide permisos, los mismos
+   pasos de siempre). Copia la **URL de la aplicación web** (termina en `/exec`).
+5. **Guardar esa dirección.** Otra vez en **Propiedades del script**, agrega
+   `TELEGRAM_URL` con la URL que copiaste. **Guardar**.
+6. **Conectarte.** En el editor elige la función `conectarTelegram` y **Ejecutar**.
+   El registro muestra un enlace `https://t.me/...?start=123456`. Ábrelo en el
+   celular y toca **Iniciar**. El bot te contesta "Listo, ya quedaste conectado".
+   El código sirve 30 minutos y una sola vez.
+7. Prueba: mándale `carne 25000, pañales 21000` y míralo en la app.
+
+Para que Jeraldine también lo use: ejecuta `codigoTelegram` y que ella abra el
+enlace nuevo desde su celular. Los gastos quedan con el nombre de quien los anotó,
+y cada uno solo puede borrar lo suyo.
+
+### Seguridad
+
+- El token vive solo en Propiedades del script, nunca en el código ni en GitHub.
+- La app web queda abierta a "cualquier usuario" porque Telegram no tiene cuenta de
+  Google, pero la dirección que se le da a Telegram lleva una clave secreta y el
+  bot solo atiende los chats que se conectaron con el código; a cualquier otro no
+  le contesta nada.
+- Solo escribe en el documento del presupuesto (`budget/rgj`), en el año del
+  gasto, y si alguien cambió el presupuesto al mismo tiempo lo vuelve a leer antes
+  de guardar, así no se pisa con la app.
+
+### Si no contesta
+
+- Ejecuta `revisarTelegram`: dice si está escuchando, cuántos mensajes hay en
+  espera y el último error que vio Telegram.
+- Si sigue sin contestar, ejecuta `usarTelegramSinWebhook` (plan B): el script lee
+  los mensajes cada minuto, sin app web. Contesta con hasta un minuto de demora.
+  Para volver al modo normal, ejecuta otra vez `conectarTelegram`.
+
+### Cuando cambie el script
+
+El bot corre la versión **publicada**, no la que está en el editor. Después de pegar
+un `facturas.gs` nuevo: **Implementar → Gestionar implementaciones** → lápiz ✏️ →
+Versión: **Nueva versión** → **Implementar**. La dirección sigue siendo la misma.
+(En el plan B no hace falta: usa siempre lo último que pegaste.)
+
 ## Permisos que pide
 
 - Leer Gmail (solo lectura: no borra, no marca, no mueve correos).
@@ -138,6 +204,7 @@ existe en Kyuby, lo crea (por ejemplo "Agua"). La nómina nunca va a Kyuby.
   Kyuby, en los servicios y en `gmailImports` de tu hogar.
 - Conectarse a servicios externos (para hablar con Firestore).
 - Crear el activador diario.
+- El bot de Telegram no pide permisos nuevos: usa los mismos de arriba.
 
 ## Agregar otra empresa
 
