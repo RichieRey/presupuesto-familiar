@@ -140,9 +140,13 @@ anotado antes). Corre en este mismo script, gratis, sin servidor aparte.
 - `taxi 15 mil`, `25000 mercado D1`, varias líneas o un mensaje copiado de WhatsApp: igual que "Escribir varios de una" en la app.
 - `borrar el último` → quita lo último que anotaste por el bot (si lo repites, va quitando los anteriores).
 - `cuánto llevo en mercado` → lo que va este mes en ese rubro. `cuánto llevo` → el total del mes.
+- `cambiar cava 73` → te vuelve a preguntar el rubro de ese gasto (el más reciente con ese nombre, de este mes o el anterior). `cambiar` solo → lo de tu último mensaje.
 
-Lo que no supo clasificar queda en "Otros gastos" y el bot te lo dice; lo
-cambias en la app como cualquier gasto.
+Lo que no supo clasificar queda en "Otros gastos" y el bot te pregunta con
+botones en qué rubro va. Lo que elijas lo mueve y lo aprende: la próxima vez que
+escribas ese nombre, va ahí solo. Si eliges "Dejar en Otros gastos", no vuelve a
+preguntar por ese nombre. En la app, lo anotado por el bot también se puede
+quitar con la ✕.
 
 ### Ponerlo a andar (una sola vez)
 
@@ -195,6 +199,10 @@ El bot corre la versión **publicada**, no la que está en el editor. Después d
 un `facturas.gs` nuevo: **Implementar → Gestionar implementaciones** → lápiz ✏️ →
 Versión: **Nueva versión** → **Implementar**. La dirección sigue siendo la misma.
 (En el plan B no hace falta: usa siempre lo último que pegaste.)
+
+Si usas el webhook (no el plan B) y el script nuevo trae botones por primera vez,
+después de la nueva versión ejecuta otra vez `conectarTelegram` para que Telegram
+le mande al bot los toques de los botones. Ignora el enlace que muestra.
 
 ## Permisos que pide
 
