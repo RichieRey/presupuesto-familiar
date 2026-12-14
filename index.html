@@ -186,6 +186,20 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
 .cc .ch{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
 .cc .ch h3{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--muted)}
 .cc canvas{max-height:250px}
+/* Dónde se va la plata / mes contra el anterior */
+.an-pl{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-bottom:13px}
+.tp-sub{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);margin:2px 0 8px}
+.tp-r{padding:5px 0}
+.tp-h{display:flex;justify-content:space-between;gap:10px;font-size:12.5px}
+.tp-n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.tp-h strong{white-space:nowrap}
+.tp-c{font-size:10.5px;color:var(--muted);font-weight:400;margin-left:4px}
+.tp-nota{font-size:11.5px;color:var(--muted);line-height:1.5;padding:9px 11px;background:#F8FAFC;border-radius:8px;margin-top:8px}
+.cmp-tot{font-size:13.5px;font-weight:600;line-height:1.45;margin-bottom:8px}
+.cmp-l{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;line-height:1.45;padding:7px 0;border-top:1px solid var(--border)}
+.cmp-l .ic{flex-shrink:0;width:18px;text-align:center;font-weight:700}
+.cmp-l .up{color:#DC2626}.cmp-l .dn{color:#16A34A}
+.cmp-l small{display:block;color:var(--muted);font-size:11px}
 select.fs{padding:4px 8px;border:1px solid var(--border);border-radius:7px;font-size:12px;color:var(--text);background:#fff;cursor:pointer}
 select.fs:focus{outline:none;border-color:var(--blue)}
 
@@ -291,6 +305,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   .sg{grid-template-columns:repeat(2,1fr)}.cg{grid-template-columns:1fr}
   .sfc{grid-template-columns:1fr}.g2{grid-template-columns:1fr}
   .bw-grid{grid-template-columns:1fr}
+  .an-pl{grid-template-columns:1fr}
 }
 /* MOBILE */
 #mob-bar{display:none}
@@ -309,6 +324,10 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   .cg{grid-template-columns:1fr!important}
   .sfc{grid-template-columns:1fr!important}
   .bw-grid{grid-template-columns:1fr!important}
+  .an-pl{grid-template-columns:1fr!important}
+  .cc{padding:13px}
+  .cc canvas{max-height:420px}
+  .tp-h,.cmp-l{font-size:13px}
   .ph h2{font-size:17px!important}
   .ph{flex-direction:column;align-items:flex-start!important;gap:8px!important}
   .ph .acts{flex-wrap:wrap;gap:6px!important}
@@ -1441,6 +1460,7 @@ function renderAnV(el){
   const best=active.length?active.reduce((a,b)=>b.sal>a.sal?b:a):null;
   const worst=active.length?active.reduce((a,b)=>b.sal<a.sal?b:a):null;
   const monthOpts=MN.map((n,i)=>`<option value="${i}">${n}</option>`).join('');
+  const am=anMesInicial();
 
   el.innerHTML=`
     <div class="ph"><h2>Análisis Financiero ${D.year||2025}</h2>
@@ -1457,6 +1477,15 @@ function renderAnV(el){
         <div style="font-size:12px;color:var(--muted);margin-top:3px">Saldo: ${fCOP(worst.sal)}</div>
       </div>
     </div>`:''}
+    <div class="cc" style="margin-bottom:13px">
+      <div class="ch">
+        <h3>💸 Dónde se va la plata</h3>
+        <select id="an-mes" class="fs" onchange="renderPlata()">
+          <option value="-1"${am===-1?' selected':''}>Todo el año</option>${MN.map((n,i)=>`<option value="${i}"${i===am?' selected':''}>${n}</option>`).join('')}
+        </select>
+      </div>
+      <div id="an-plata"></div>
+    </div>
     <div class="cg">
       <div class="cc">
         <div class="ch">
@@ -1513,7 +1542,113 @@ function renderAnV(el){
         </div>
       </div>
     </div>`;
+  renderPlata();
   setTimeout(()=>renderCharts(),50);
+}
+
+// ── DÓNDE SE VA LA PLATA Y ESTE MES CONTRA EL ANTERIOR ─────────────────────
+// El ahorro programado no es gasto: no entra al top ni a la comparación.
+function noEsGastoAn(it){return /^inversion \/ ahorro/.test(normTxt(it.l0||it.l));}
+function rubrosAn(){const o=[];EG.forEach(g=>g.i.forEach(it=>{if(!noEsGastoAn(it))o.push({k:it.k,l:it.l,c:g.c});}));return o;}
+// Mes que se muestra al entrar: el de hoy si se está viendo este año
+function anMesInicial(){const h=new Date();return +D.year===h.getFullYear()?h.getMonth():11;}
+// Suma por rubro de un mes (m 0-11) o del año (m=-1). Solo lectura.
+function gastoRubros(data,y,m){
+  const t={};
+  (m===-1?[0,1,2,3,4,5,6,7,8,9,10,11]:[m]).forEach(i=>{const mo=mesDe(data,y,i);
+    if(mo&&Array.isArray(mo.gas))mo.gas.forEach((v,k)=>{t[k]=(t[k]||0)+(+v||0);});});
+  return t;
+}
+function topRubros(data,y,m,n){
+  const t=gastoRubros(data,y,m);
+  return rubrosAn().map(r=>({l:r.l,c:r.c,v:Math.round(t[r.k]||0)})).filter(r=>r.v>0)
+    .sort((a,b)=>b.v-a.v).slice(0,n||10);
+}
+// Nombre del comercio a partir de la descripción del extracto de Nu.
+// Los cobros del banco (4x1000, retiros, cuota de manejo) no son comercios: null.
+function nuComercio(d){
+  let s=String(d||'').replace(/\s+/g,' ').trim();
+  if(!s||/^(impuesto|gmf|4\s*x\s*1000|costos? (por|de)|comisi|cuota de manejo)/i.test(s))return null;
+  s=s.replace(/\s+con tarjeta\b.*$/i,'')
+    .replace(/^(compraste en|compra en|compra|pagaste a|pago a|pago en|pago de|pago pse a|pago pse|pse|d[eé]bito autom[aá]tico a|cobro de|retiro en)\s+/i,'');
+  const env=/^(enviaste a|env[ií]o a|transferencia a)\s+/i.exec(s);
+  if(env)s=s.slice(env[0].length);
+  // UBER*RIDES → UBER, DLO*DIDI → DIDI (lo de antes del * si es corto suele ser la pasarela de pago)
+  const st=/^([^*]+)\*\s*(.+)$/.exec(s);
+  if(st)s=st[1].trim().length>3?st[1]:st[2];
+  s=s.split(' ').filter(w=>!/^[#\d.,-]{2,}$/.test(w)).join(' ').replace(/\s+s\.?\s?a\.?(\s?s\.?)?$/i,'').replace(/[\s.,-]+$/,'').trim();
+  if(!s)return null;
+  const key=normTxt(s).replace(/[^a-z0-9 ]+/g,'').trim()||normTxt(s);
+  const name=(env?'Envío a ':'')+(/[a-z]/.test(s)?s:s.toLowerCase().replace(/(^|[\s/(.])([a-zñáéíóú])/g,(a,b,c)=>b+c.toUpperCase()));
+  return{key:(env?'env ':'')+key,name:name.slice(0,48)};
+}
+// Top de comercios de los extractos de Nu de un mes o del año. Ya vienen sin
+// envíos a su propio nombre, CDT, cajitas ni compras reembolsadas; aquí se quita el 4x1000.
+function topComercios(ext,y,m,n){
+  const g={};let meses=0;
+  Object.keys(ext||{}).forEach(k=>{const e=ext[k];
+    if(!e||!Array.isArray(e.movs)||+e.y!==+y||(m!==-1&&+e.m!==m))return;
+    meses++;
+    e.movs.forEach(x=>{const c=nuComercio(x&&x.d),v=Math.round(+(x&&x.v)||0);if(!c||!(v>0))return;
+      const z=g[c.key]||(g[c.key]={n:c.name,v:0,c:0});z.v+=v;z.c++;});
+  });
+  const list=Object.keys(g).map(k=>g[k]).sort((a,b)=>b.v-a.v);
+  return{meses,list:list.slice(0,n||10),total:list.reduce((s,z)=>s+z.v,0)};
+}
+// Cada rubro de un mes contra el mes anterior (el de diciembre del año pasado para enero).
+// parcial: el mes va corriendo, así que primero va lo que ya subió.
+function compararMes(data,y,m,hoy){
+  hoy=hoy||new Date();
+  const p=vecinoMes(y,m,-1),pm=mesDe(data,p.y,p.m);
+  const a=gastoRubros(data,y,m),b=pm?gastoRubros(data,p.y,p.m):{};
+  const rs=rubrosAn();
+  const totA=Math.round(rs.reduce((s,r)=>s+(a[r.k]||0),0)),totB=Math.round(rs.reduce((s,r)=>s+(b[r.k]||0),0));
+  const parcial=+y===hoy.getFullYear()&&m===hoy.getMonth();
+  const prev=MN[p.m].toLowerCase()+(p.y!==+y?' de '+p.y:'');
+  if(!totB)return{prev,parcial,totA,totB,lineas:[],sinAnterior:true};
+  const lineas=rs.map(r=>{const va=Math.round(a[r.k]||0),vb=Math.round(b[r.k]||0);return{l:r.l,a:va,b:vb,d:va-vb};})
+    .filter(z=>Math.abs(z.d)>=Math.max(5000,0.1*Math.max(z.a,z.b)));
+  lineas.sort((x,z)=>parcial&&(x.d>0)!==(z.d>0)?(z.d>0)-(x.d>0):Math.abs(z.d)-Math.abs(x.d));
+  return{prev,parcial,dia:hoy.getDate(),totA,totB,lineas:lineas.slice(0,8),mas:Math.max(0,lineas.length-8)};
+}
+function barrasH(list,col,extra){
+  const max=list.length?list[0].v:1;
+  return list.map(z=>`<div class="tp-r"><div class="tp-h"><span class="tp-n">${esc(z.n||z.l)}${extra?extra(z):''}</span><strong>${fCOP(z.v)}</strong></div>
+    <div class="pb"><div class="pbb" style="width:${Math.max(2,z.v/max*100).toFixed(1)}%;background:${z.c&&typeof z.c==='string'?z.c:col}"></div></div></div>`).join('');
+}
+function comparaH(y,m){
+  if(m===-1)return'';
+  const r=compararMes(D,y,m),mes=MN[m].toLowerCase();
+  let h=`<div class="ct" style="margin-top:4px">📆 ${MN[m]} contra ${r.prev}</div>`;
+  if(r.sinAnterior)return h+`<div class="tp-nota">No hay gastos anotados en ${r.prev} para comparar.</div>`;
+  const d=r.totA-r.totB;
+  h+=r.parcial
+    ?`<div class="cmp-tot">${d>0?`Ya llevas ${fCOP(d)} más que todo ${r.prev}`:`Llevas ${fCOP(r.totA)} y ${r.prev} cerró en ${fCOP(r.totB)}`}.</div>`
+    :`<div class="cmp-tot">En ${mes} gastaste ${fCOP(Math.abs(d))} ${d>=0?'más':'menos'} que en ${r.prev} (${fCOP(r.totA)} contra ${fCOP(r.totB)}).</div>`;
+  if(!r.lineas.length)h+=`<div class="tp-nota">Ningún rubro cambió mucho frente a ${r.prev}.</div>`;
+  h+=r.lineas.map(z=>{
+    const up=z.d>0,v=fCOP(Math.abs(z.d));
+    const txt=r.parcial?(up?`Vas ${v} arriba en ${esc(z.l)} frente a ${r.prev}`:`Por ahora vas ${v} abajo en ${esc(z.l)}`)
+      :`Gastaste ${v} ${up?'más':'menos'} en ${esc(z.l)} que en ${r.prev}`;
+    return`<div class="cmp-l"><span class="ic ${up?'up':'dn'}">${up?'▲':'▼'}</span><div>${txt}<small>${fCOP(z.a)} contra ${fCOP(z.b)}</small></div></div>`;
+  }).join('');
+  if(r.mas)h+=`<div class="tp-nota">Hay ${r.mas} rubro${r.mas>1?'s':''} más con cambios pequeños.</div>`;
+  if(r.parcial)h+=`<div class="tp-nota">${MN[m]} va hasta el día ${r.dia}, así que lo que está abajo todavía puede subir.</div>`;
+  return h;
+}
+function renderPlata(){
+  const el=document.getElementById('an-plata');if(!el||!D)return;
+  const sel=document.getElementById('an-mes'),m=sel?+sel.value:anMesInicial(),y=+D.year;
+  const cuando=m===-1?'del año':'de '+MN[m].toLowerCase();
+  const tr=topRubros(D,y,m,10),tc=topComercios(EXT,y,m,10);
+  let izq=`<div class="tp-sub">Top 10 de rubros</div>`+(tr.length?barrasH(tr,'#3B82F6')
+    :`<div class="tp-nota">No hay gastos anotados ${cuando}.</div>`);
+  let der=`<div class="tp-sub">Comercios en tu Cuenta Nu</div>`;
+  if(tc.list.length)der+=barrasH(tc.list,'#7C3AED',z=>z.c>1?`<span class="tp-c">${z.c} veces</span>`:'')
+    +`<div class="tp-nota">Sale del extracto de Nu ${cuando}, sin el 4x1000, sin envíos a tu nombre, sin CDT ni compras que te reembolsaron.</div>`;
+  else der+=`<div class="tp-nota">${tc.meses?'El extracto de Nu '+cuando+' no trae compras.'
+    :'Todavía no hay extracto de Nu '+cuando+'. Llega como el día 6 del mes siguiente y aquí salen los comercios.'}</div>`;
+  el.innerHTML=`<div class="an-pl"><div>${izq}</div><div>${der}</div></div>${comparaH(y,m)}`;
 }
 
 // ── CHARTS ─────────────────────────────────────────────────────────────────
@@ -1533,12 +1668,14 @@ function updateDistChart(){
   if(CH['c1']){CH['c1'].data.labels=labels;CH['c1'].data.datasets[0].data=vals;CH['c1'].data.datasets[0].backgroundColor=cols;CH['c1'].update();}
 }
 function renderCharts(){
+  // En el celular: gráficas más altas y la leyenda de la torta abajo
+  const mob=window.innerWidth<=640,ar=mob?1.15:2;
   const ctx1=document.getElementById('ch1');
   if(ctx1){
     const sel=document.getElementById('dist-sel');
     const{labels,vals,cols}=getDistData(sel?+sel.value:-1);
     CH['c1']=new Chart(ctx1,{type:'doughnut',data:{labels,datasets:[{data:vals,backgroundColor:cols,borderWidth:2,borderColor:'#fff'}]},
-      options:{responsive:true,plugins:{legend:{position:'right',labels:{font:{size:10},padding:10,boxWidth:12}},
+      options:{responsive:true,aspectRatio:mob?.9:2,plugins:{legend:{position:mob?'bottom':'right',labels:{font:{size:mob?11:10},padding:mob?8:10,boxWidth:12}},
         tooltip:{callbacks:{label:c=>` ${c.label}: ${fCOP(c.raw)}`}}}}});
   }
   const ctx2=document.getElementById('ch2');
@@ -1550,7 +1687,7 @@ function renderCharts(){
         {label:'Gastos+Deudas',data:Array.from({length:12},(_,m)=>cm(m).tg+cm(m).td),backgroundColor:'rgba(239,68,68,.8)',borderRadius:4},
         {label:'Saldo',data:Array.from({length:12},(_,m)=>cm(m).sal),backgroundColor:'rgba(59,130,246,.8)',borderRadius:4},
       ]},
-      options:{responsive:true,scales:{y:{beginAtZero:true,ticks:{callback:v=>'$'+(v/1e6).toFixed(1)+'M',font:{size:10}},grid:{color:'rgba(0,0,0,.04)'}},x:{ticks:{font:{size:10}}}},
+      options:{responsive:true,aspectRatio:ar,scales:{y:{beginAtZero:true,ticks:{callback:v=>'$'+(v/1e6).toFixed(1)+'M',font:{size:10}},grid:{color:'rgba(0,0,0,.04)'}},x:{ticks:{font:{size:10}}}},
         plugins:{legend:{position:'top',labels:{font:{size:11},boxWidth:12}},tooltip:{callbacks:{label:c=>` ${c.dataset.label}: ${fCOP(c.raw)}`}}}}});
   }
   const ctx3=document.getElementById('ch3');
@@ -1562,7 +1699,7 @@ function renderCharts(){
         {label:'Ingresos',data:Array.from({length:12},(_,m)=>cm(m).ti),borderColor:'#22C55E',backgroundColor:'transparent',tension:.4,borderWidth:1.5,borderDash:[5,4],pointRadius:3},
         {label:'Gastos+Deudas',data:Array.from({length:12},(_,m)=>cm(m).tg+cm(m).td),borderColor:'#EF4444',backgroundColor:'transparent',tension:.4,borderWidth:1.5,borderDash:[5,4],pointRadius:3},
       ]},
-      options:{responsive:true,scales:{y:{ticks:{callback:v=>'$'+(v/1e6).toFixed(1)+'M',font:{size:10}},grid:{color:'rgba(0,0,0,.04)'}},x:{ticks:{font:{size:10}}}},
+      options:{responsive:true,aspectRatio:ar,scales:{y:{ticks:{callback:v=>'$'+(v/1e6).toFixed(1)+'M',font:{size:10}},grid:{color:'rgba(0,0,0,.04)'}},x:{ticks:{font:{size:10}}}},
         plugins:{legend:{position:'top',labels:{font:{size:11},boxWidth:12}},tooltip:{callbacks:{label:c=>` ${c.dataset.label}: ${fCOP(c.raw)}`}}}}});
   }
 }
@@ -1993,6 +2130,7 @@ function factPend(){
 }
 function factChanged(){
   renderSB();
+  if(document.getElementById('an-plata'))try{renderPlata();}catch(e){console.error(e);}
   const box=document.getElementById('fc-box');
   if(box&&!box.contains(document.activeElement))box.innerHTML=factH();
   const n=factPend().length+cuadreN();
