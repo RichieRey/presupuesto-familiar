@@ -188,6 +188,8 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
 .cc canvas{max-height:250px}
 /* Dónde se va la plata / mes contra el anterior */
 .an-pl{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-bottom:13px}
+.an-rp{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-bottom:13px}
+.cc .ch .sub{font-size:11px;color:var(--muted);margin-top:3px;text-transform:none;letter-spacing:0;font-weight:400}
 .tp-sub{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);margin:2px 0 8px}
 .tp-r{padding:5px 0}
 .tp-h{display:flex;justify-content:space-between;gap:10px;font-size:12.5px}
@@ -240,6 +242,8 @@ select.fs:focus{outline:none;border-color:var(--blue)}
 /* GASTO RÁPIDO */
 #fab{position:fixed;right:20px;bottom:20px;width:58px;height:58px;border-radius:50%;border:none;background:#1D4ED8;color:#fff;font-size:30px;line-height:1;cursor:pointer;box-shadow:0 6px 18px rgba(29,78,216,.45);z-index:30;display:flex;align-items:center;justify-content:center}
 #fab:active{transform:scale(.95)}
+#fab{transition:transform .2s ease,opacity .2s ease}
+#fab.esc{transform:translateY(110px);opacity:0;pointer-events:none}
 #sb.open~#fab{display:none}
 #qa-ov{display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:60;align-items:flex-end;justify-content:center}
 #qa-ov.open{display:flex}
@@ -306,6 +310,7 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   .sfc{grid-template-columns:1fr}.g2{grid-template-columns:1fr}
   .bw-grid{grid-template-columns:1fr}
   .an-pl{grid-template-columns:1fr}
+  .an-rp{grid-template-columns:1fr}
 }
 /* MOBILE */
 #mob-bar{display:none}
@@ -318,13 +323,14 @@ select.fs:focus{outline:none;border-color:var(--blue)}
   #sb{transform:translateX(-100%);transition:transform .25s ease;z-index:15;width:200px!important;min-width:200px!important}
   #sb.open{transform:translateX(0)}
   #sb-overlay.open{display:block}
-  #main{margin-left:0!important;padding:58px 12px 14px!important}
+  #main{margin-left:0!important;padding:58px 12px 90px!important}
   .sg{grid-template-columns:repeat(2,1fr)!important}
   .g2{grid-template-columns:1fr!important}
   .cg{grid-template-columns:1fr!important}
   .sfc{grid-template-columns:1fr!important}
   .bw-grid{grid-template-columns:1fr!important}
   .an-pl{grid-template-columns:1fr!important}
+  .an-rp{grid-template-columns:1fr!important}
   .cc{padding:13px}
   .cc canvas{max-height:420px}
   .tp-h,.cmp-l{font-size:13px}
@@ -522,8 +528,8 @@ const EG=[
   {n:'Domésticos',    c:'#84CC16',i:[{l:'Mantenimiento del hogar',e:true},{l:'Vigilancia',e:false}]},
   {n:'Vestido/Higiene',c:'#EC4899',i:[{l:'Higiene personal',e:true},{l:'Ropa y calzado',e:false},{l:'Cuidado personal (salón, gimnasio)',e:false}]},
   {n:'Salud',         c:'#EF4444',i:[{l:'Plan médico y medicamentos',e:true}]},
-  {n:'Entretenimiento',c:'#F97316',i:[{l:'Entretenimiento (cine, paseos, etc.)',e:false},{l:'Restaurantes',e:false}]},
-  {n:'Financiero',    c:'#6366F1',i:[{l:'Gastos bancarios',e:false},{l:'Inversión / Ahorro programado',e:false},{l:'Cooperativa',e:false,k:26}]},
+  {n:'Entretenimiento',c:'#92400E',i:[{l:'Entretenimiento (cine, paseos, etc.)',e:false},{l:'Restaurantes',e:false}]},
+  {n:'Financiero',    c:'#334155',i:[{l:'Gastos bancarios',e:false},{l:'Inversión / Ahorro programado',e:false},{l:'Cooperativa',e:false,k:26}]},
   {n:'Otros',         c:'#94A3B8',i:[{l:'Rubro personalizado',e:false},{l:'Otros gastos',e:false}]},
 ];
 
@@ -1459,7 +1465,6 @@ function renderAnV(el){
   const active=Array.from({length:12},(_,m)=>({m,sal:cm(m).sal,ti:cm(m).ti})).filter(x=>x.ti>0);
   const best=active.length?active.reduce((a,b)=>b.sal>a.sal?b:a):null;
   const worst=active.length?active.reduce((a,b)=>b.sal<a.sal?b:a):null;
-  const monthOpts=MN.map((n,i)=>`<option value="${i}">${n}</option>`).join('');
   const am=anMesInicial();
 
   el.innerHTML=`
@@ -1480,7 +1485,7 @@ function renderAnV(el){
     <div class="cc" style="margin-bottom:13px">
       <div class="ch">
         <h3>💸 Dónde se va la plata</h3>
-        <select id="an-mes" class="fs" onchange="renderPlata()">
+        <select id="an-mes" class="fs" onchange="renderPlata();updateDistChart()">
           <option value="-1"${am===-1?' selected':''}>Todo el año</option>${MN.map((n,i)=>`<option value="${i}"${i===am?' selected':''}>${n}</option>`).join('')}
         </select>
       </div>
@@ -1489,17 +1494,14 @@ function renderAnV(el){
     <div class="cg">
       <div class="cc">
         <div class="ch">
-          <h3>📊 Distribución de Gastos</h3>
-          <select id="dist-sel" class="fs" onchange="updateDistChart()">
-            <option value="-1">Anual</option>${monthOpts}
-          </select>
+          <div><h3>📊 Distribución de Gastos</h3><div class="sub" id="dist-sub"></div></div>
         </div>
         <canvas id="ch1"></canvas>
       </div>
-      <div class="cc"><div class="ch"><h3>📅 Ingresos vs Gastos por mes</h3></div><canvas id="ch2"></canvas></div>
-      <div class="cc fw"><div class="ch"><h3>📈 Evolución del Ahorro Acumulado</h3></div><canvas id="ch3"></canvas></div>
+      <div class="cc"><div class="ch"><div><h3>📅 Ingresos vs Gastos por mes</h3><div class="sub">Lo que queda entre las dos barras es lo que ahorraste</div></div></div><canvas id="ch2"></canvas></div>
+      <div class="cc fw"><div class="ch"><div><h3>📈 Evolución del Ahorro Acumulado</h3><div class="sub" id="ahorro-sub"></div></div></div><canvas id="ch3"></canvas></div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-bottom:13px">
+    <div class="an-rp">
       <div class="card">
         <div class="ct">Ratios Financieros Anuales</div>
         <div style="display:flex;flex-direction:column;gap:12px">
@@ -1652,55 +1654,76 @@ function renderPlata(){
 }
 
 // ── CHARTS ─────────────────────────────────────────────────────────────────
+// Pesos cortos al estilo de aquí: $ 6,5 M · $ 850 mil
+function fEje(v){const a=Math.abs(+v||0),sg=v<0?'-':'';
+  if(a>=1e6)return sg+'$ '+(a/1e6).toLocaleString('es-CO',{maximumFractionDigits:1})+' M';
+  if(a>=1e3)return sg+'$ '+Math.round(a/1e3).toLocaleString('es-CO')+' mil';
+  return sg+'$ '+Math.round(a);}
+// Mes de la torta: el del selector de arriba (-1 = todo el año). El ahorro programado no es gasto.
+function distMes(){const s=document.getElementById('an-mes');return s?+s.value:-1;}
 function getDistData(mi){
   const labels=[],vals=[],cols=[];
-  EG.forEach((g,gi)=>{
+  EG.forEach(g=>{
     let t=0;
-    if(mi===-1){for(let m=0;m<12;m++)g.i.forEach(it=>t+=(+D.months[m].gas[it.k]||0));}
-    else{g.i.forEach(it=>t+=(+D.months[mi].gas[it.k]||0));}
+    g.i.forEach(it=>{if(noEsGastoAn(it))return;
+      if(mi===-1){for(let m=0;m<12;m++)t+=(+D.months[m].gas[it.k]||0);}else t+=(+D.months[mi].gas[it.k]||0);});
     if(t>0){labels.push(g.n);vals.push(t);cols.push(g.c);}
   });
-  return{labels,vals,cols};
+  const tot=vals.reduce((a,b)=>a+b,0);
+  // El porcentaje va en la leyenda para que se lea sin tocar la torta
+  const pl=labels.map((l,i)=>`${l} ${tot?Math.round(vals[i]/tot*100):0}%`);
+  return{labels:pl,vals,cols,tot};
 }
+function distSub(mi,tot){const el=document.getElementById('dist-sub');
+  if(el)el.textContent=(mi===-1?'Todo el año':MN[mi])+' · '+fCOP(tot)+' sin contar el ahorro';}
 function updateDistChart(){
-  const sel=document.getElementById('dist-sel');if(!sel)return;
-  const{labels,vals,cols}=getDistData(+sel.value);
+  const mi=distMes(),{labels,vals,cols,tot}=getDistData(mi);distSub(mi,tot);
   if(CH['c1']){CH['c1'].data.labels=labels;CH['c1'].data.datasets[0].data=vals;CH['c1'].data.datasets[0].backgroundColor=cols;CH['c1'].update();}
 }
 function renderCharts(){
+  // Si se pidió dos veces seguidas, la vieja se quita antes de pintar
+  ['c1','c2','c3'].forEach(k=>{if(CH[k]){try{CH[k].destroy();}catch(e){}delete CH[k];}});
   // En el celular: gráficas más altas y la leyenda de la torta abajo
   const mob=window.innerWidth<=640,ar=mob?1.15:2;
+  const tick={font:{size:mob?11:10}};
+  // Los 12 meses derechos, sin inclinar, también en el celular
+  const tickX={font:{size:10},maxRotation:0,minRotation:0,autoSkip:false};
   const ctx1=document.getElementById('ch1');
   if(ctx1){
-    const sel=document.getElementById('dist-sel');
-    const{labels,vals,cols}=getDistData(sel?+sel.value:-1);
+    const mi=distMes(),{labels,vals,cols,tot}=getDistData(mi);distSub(mi,tot);
     CH['c1']=new Chart(ctx1,{type:'doughnut',data:{labels,datasets:[{data:vals,backgroundColor:cols,borderWidth:2,borderColor:'#fff'}]},
-      options:{responsive:true,aspectRatio:mob?.9:2,plugins:{legend:{position:mob?'bottom':'right',labels:{font:{size:mob?11:10},padding:mob?8:10,boxWidth:12}},
-        tooltip:{callbacks:{label:c=>` ${c.label}: ${fCOP(c.raw)}`}}}}});
+      options:{responsive:true,aspectRatio:mob?.9:2,plugins:{legend:{position:mob?'bottom':'right',labels:{font:{size:mob?12:11},padding:mob?9:10,boxWidth:12}},
+        tooltip:{callbacks:{label:c=>` ${c.label.replace(/ \d+%$/,'')}: ${fCOP(c.raw)}`}}}}});
   }
   const ctx2=document.getElementById('ch2');
   if(ctx2){
     CH['c2']=new Chart(ctx2,{type:'bar',data:{
       labels:MNS,
       datasets:[
-        {label:'Ingresos',data:Array.from({length:12},(_,m)=>cm(m).ti),backgroundColor:'rgba(34,197,94,.8)',borderRadius:4},
-        {label:'Gastos+Deudas',data:Array.from({length:12},(_,m)=>cm(m).tg+cm(m).td),backgroundColor:'rgba(239,68,68,.8)',borderRadius:4},
-        {label:'Saldo',data:Array.from({length:12},(_,m)=>cm(m).sal),backgroundColor:'rgba(59,130,246,.8)',borderRadius:4},
+        {label:'Ingresos',data:Array.from({length:12},(_,m)=>cm(m).ti),backgroundColor:'rgba(34,197,94,.85)',borderRadius:3},
+        {label:'Gastos y deudas',data:Array.from({length:12},(_,m)=>cm(m).tg+cm(m).td),backgroundColor:'rgba(239,68,68,.85)',borderRadius:3},
       ]},
-      options:{responsive:true,aspectRatio:ar,scales:{y:{beginAtZero:true,ticks:{callback:v=>'$'+(v/1e6).toFixed(1)+'M',font:{size:10}},grid:{color:'rgba(0,0,0,.04)'}},x:{ticks:{font:{size:10}}}},
-        plugins:{legend:{position:'top',labels:{font:{size:11},boxWidth:12}},tooltip:{callbacks:{label:c=>` ${c.dataset.label}: ${fCOP(c.raw)}`}}}}});
+      options:{responsive:true,aspectRatio:ar,datasets:{bar:{categoryPercentage:.8,barPercentage:.9}},
+        scales:{y:{beginAtZero:true,ticks:Object.assign({callback:fEje,maxTicksLimit:6},tick),grid:{color:'rgba(0,0,0,.05)'}},x:{ticks:tickX,grid:{display:false}}},
+        plugins:{legend:{position:'top',labels:{font:{size:11},boxWidth:12}},tooltip:{callbacks:{label:c=>` ${c.dataset.label}: ${fCOP(c.raw)}`,
+          footer:it=>{const m=it[0].dataIndex,c=cm(m);return'Ahorro: '+fCOP(c.sal);}}}}}});
   }
   const ctx3=document.getElementById('ch3');
   if(ctx3){
+    // Los meses que no han pasado salen punteados: son lo que ya está anotado (fijos), no lo real
+    const h=new Date(),hoyM=+D.year===h.getFullYear()?h.getMonth():(+D.year<h.getFullYear()?11:-1);
+    const sub=document.getElementById('ahorro-sub');
+    if(sub)sub.textContent='Lo que llevas ahorrado mes a mes'+(hoyM<11?(hoyM<0?' (todo es proyección)':' · la parte punteada es proyección'):'');
+    const fut=i=>i>hoyM;
     CH['c3']=new Chart(ctx3,{type:'line',data:{
       labels:MNS,
       datasets:[
-        {label:'Ahorro acumulado',data:Array.from({length:12},(_,m)=>acc(m)),borderColor:'#3B82F6',backgroundColor:'rgba(59,130,246,.08)',fill:true,tension:.4,borderWidth:2.5,pointRadius:4,pointBackgroundColor:'#3B82F6'},
-        {label:'Ingresos',data:Array.from({length:12},(_,m)=>cm(m).ti),borderColor:'#22C55E',backgroundColor:'transparent',tension:.4,borderWidth:1.5,borderDash:[5,4],pointRadius:3},
-        {label:'Gastos+Deudas',data:Array.from({length:12},(_,m)=>cm(m).tg+cm(m).td),borderColor:'#EF4444',backgroundColor:'transparent',tension:.4,borderWidth:1.5,borderDash:[5,4],pointRadius:3},
+        {label:'Ahorro acumulado',data:Array.from({length:12},(_,m)=>acc(m)),borderColor:'#3B82F6',backgroundColor:'rgba(59,130,246,.08)',fill:true,tension:.3,borderWidth:2.5,
+          pointRadius:c=>fut(c.dataIndex)?2:4,pointBackgroundColor:'#3B82F6',
+          segment:{borderDash:c=>fut(c.p1DataIndex)?[6,5]:undefined}},
       ]},
-      options:{responsive:true,aspectRatio:ar,scales:{y:{ticks:{callback:v=>'$'+(v/1e6).toFixed(1)+'M',font:{size:10}},grid:{color:'rgba(0,0,0,.04)'}},x:{ticks:{font:{size:10}}}},
-        plugins:{legend:{position:'top',labels:{font:{size:11},boxWidth:12}},tooltip:{callbacks:{label:c=>` ${c.dataset.label}: ${fCOP(c.raw)}`}}}}});
+      options:{responsive:true,aspectRatio:ar,scales:{y:{ticks:Object.assign({callback:fEje,maxTicksLimit:6},tick),grid:{color:'rgba(0,0,0,.05)'}},x:{ticks:tickX,grid:{display:false}}},
+        plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>` Ahorro acumulado: ${fCOP(c.raw)}${fut(c.dataIndex)?' (proyección)':''}`}}}}});
   }
 }
 
@@ -1874,6 +1897,9 @@ function fillWhen(pre,y,m){
   document.getElementById(pre+'-month').innerHTML=MN.map((n,i)=>`<option value="${i}" ${i===+m?'selected':''}>${n}</option>`).join('');
 }
 function whenOf(pre){return{y:+document.getElementById(pre+'-year').value,m:+document.getElementById(pre+'-month').value};}
+// El botón + se esconde mientras bajas para no tapar los montos, y vuelve al subir
+(()=>{let y0=0;window.addEventListener('scroll',()=>{const f=document.getElementById('fab');if(!f)return;
+  const y=window.scrollY;if(y>y0+6&&y>80)f.classList.add('esc');else if(y<y0-6||y<80)f.classList.remove('esc');y0=y;},{passive:true});})();
 function openQuick(){
   const now=new Date();
   const cat=document.getElementById('qa-cat');
