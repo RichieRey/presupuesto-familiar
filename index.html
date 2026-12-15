@@ -1156,7 +1156,7 @@ function movH(m){
     const dt=x.at?new Date(x.at):null;
     const f=dt&&!isNaN(dt)?dt.toLocaleDateString('es-CO',{day:'2-digit',month:'short'}):'';
     const sub=[f,x.by,x.n].filter(Boolean).map(esc).join(' · ');
-    const del=/^[a-z0-9]+$/.test(x.id||'')?`<button class="mv-x" onclick="delMov(${m},'${x.id}')" title="Quitar">✕</button>`:'';
+    const del=/^[a-z0-9_]+$/.test(x.id||'')?`<button class="mv-x" onclick="delMov(${m},'${x.id}')" title="Quitar">✕</button>`:'';
     return`<div class="mv-row"><div class="mv-main"><div class="mv-l">${esc(catLabel(x.t,x.i))}</div><div class="mv-s">${sub}</div></div>
       <div class="mv-v"${x.t==='ing'?' style="color:var(--green,#16A34A)"':''}>${x.t==='ing'?'+ ':''}${fCOP(x.v)}</div>${del}</div>`;
   }).join('');

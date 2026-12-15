@@ -1583,7 +1583,9 @@ function planKyuby(facturas, items, hechos) {
 // Le escribes al bot "carne 25000, pañales 21000" y queda anotado en el mes
 // actual, en el rubro que la app sugeriría (mismas palabras clave y lo que ya
 // han anotado antes). "borrar el último" lo deshace; "cuánto llevo en mercado"
-// dice lo que va en ese rubro este mes.
+// dice lo que va en ese rubro este mes. Si no sabe el rubro de un gasto, lo
+// deja en Otros gastos y pregunta con botones; lo que elijas lo aprende para la
+// próxima vez. "cambiar cava 73" vuelve a preguntar el rubro de ese gasto.
 // El token del bot va en Propiedades del script (TELEGRAM_TOKEN), nunca en el
 // código. Solo atiende los chats que se conectaron con el código que da
 // conectarTelegram(); a cualquier otro chat no le contesta nada.
@@ -1614,7 +1616,7 @@ function conectarTelegram() {
   let secreto = p.getProperty('TG_SECRETO');
   if (!secreto) { secreto = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''); p.setProperty('TG_SECRETO', secreto); }
   borrarActivadorTelegram_();
-  const r = tg_('setWebhook', { url: url + '?k=' + secreto, allowed_updates: ['message'], drop_pending_updates: true });
+  const r = tg_('setWebhook', { url: url + '?k=' + secreto, allowed_updates: ['message', 'callback_query'], drop_pending_updates: true });
   if (!r.ok) { Logger.log('Telegram no aceptó la dirección: %s', r.description || 'sin detalle'); return; }
   mostrarCodigo_(bot);
 }
@@ -1660,7 +1662,7 @@ function usarTelegramSinWebhook() {
 /** Lo corre el activador del plan B. */
 function leerTelegram() {
   const p = PropertiesService.getScriptProperties();
-  const r = tg_('getUpdates', { offset: (+p.getProperty('TG_ULTIMO') || 0) + 1, timeout: 0, allowed_updates: ['message'] });
+  const r = tg_('getUpdates', { offset: (+p.getProperty('TG_ULTIMO') || 0) + 1, timeout: 0, allowed_updates: ['message', 'callback_query'] });
   if (r && r.ok && r.result && r.result.length) procesarTelegram_(r.result);
 }
 
@@ -1686,8 +1688,9 @@ function procesarTelegram_(updates) {
       const ultimo = +p.getProperty('TG_ULTIMO') || 0;
       if (!u || !(u.update_id > ultimo)) return; // repetido (Telegram reintenta)
       p.setProperty('TG_ULTIMO', String(u.update_id));
-      const chat = u.message && u.message.chat && u.message.chat.id;
-      try { atenderTelegram_(u); }
+      const de = u.message || (u.callback_query && u.callback_query.message);
+      const chat = de && de.chat && de.chat.id;
+      try { if (u.callback_query) atenderBotonTelegram_(u.callback_query); else atenderTelegram_(u); }
       catch (err) {
         console.error(sinToken_(String((err && err.stack) || err)));
         if (chat && chatsTelegram_()[String(chat)]) enviarTelegram_(chat, 'Algo falló y no sé si quedó anotado. Revisa la app antes de repetirlo.');
@@ -1723,6 +1726,20 @@ function atenderTelegram_(u) {
     return;
   }
 
+  if (orden.tipo === 'cambiar') {
+    const r = leerPresupuesto_();
+    if (!r) { enviarTelegram_(chat, SIN_DOC_TG); return; }
+    const pila = (JSON.parse(p.getProperty('TG_HECHOS') || '{}')[chat]) || [];
+    const halla = buscarParaCambiar(r.data, hoy.y, hoy.m, orden.arg, pila[pila.length - 1]);
+    if (!halla.length) {
+      enviarTelegram_(chat, orden.arg ? 'No encontré "' + orden.arg + '" en lo anotado de este mes ni del anterior. Escribe el nombre como salió, por ejemplo: cambiar cava 73'
+        : 'No tengo nada tuyo reciente. Escribe "cambiar" y el nombre del gasto, por ejemplo: cambiar cava 73');
+      return;
+    }
+    halla.forEach(h => preguntarRubro_(chat, r.data, h.y, h.m, h.mov));
+    return;
+  }
+
   if (orden.tipo === 'borrar') {
     const hechos = JSON.parse(p.getProperty('TG_HECHOS') || '{}');
     const pila = hechos[chat] || [];
@@ -1735,8 +1752,11 @@ function atenderTelegram_(u) {
     return;
   }
 
+  const otrosOk = otrosOkTg_();
+  let datos = null;
   const res = cambiarPresupuesto_(data => {
-    const plan = planGastos(data, texto, hoy.y, hoy.m, 'tg' + u.update_id, quien, new Date().toISOString());
+    datos = data;
+    const plan = planGastos(data, texto, hoy.y, hoy.m, 'tg' + u.update_id, quien, new Date().toISOString(), otrosOk);
     aplicarMovsTg(data, hoy.y, hoy.m, plan.movs);
     return { y: hoy.y, plan: plan };
   }, r => !r.plan.movs.length);
@@ -1747,13 +1767,66 @@ function atenderTelegram_(u) {
     hechos[chat] = pila; p.setProperty('TG_HECHOS', JSON.stringify(hechos));
   }
   enviarTelegram_(chat, textoAnotados(res.plan, hoy.m));
+  // Lo que quedó en Otros gastos sin saber: pregunta el rubro con botones
+  res.plan.movs.filter(x => res.plan.dudosos.indexOf(x.n) >= 0).slice(0, 5)
+    .forEach(x => preguntarRubro_(chat, datos, hoy.y, hoy.m, x));
+}
+
+// ── Preguntar el rubro con botones ──
+function preguntarRubro_(chat, data, y, m, mov) {
+  const kb = tecladoRubros(data, y, m, mov.id, false);
+  if (!kb) return;
+  const r = tg_('sendMessage', { chat_id: chat, text: textoPregunta(mov), reply_markup: { inline_keyboard: kb } });
+  if (!r.ok) console.error('Telegram no envió la pregunta: ' + (r.description || '?'));
+}
+
+/** Alguien tocó un botón de "¿En qué rubro va…?". */
+function atenderBotonTelegram_(cq) {
+  const chat = cq.message && cq.message.chat && String(cq.message.chat.id);
+  const contestar = t => tg_('answerCallbackQuery', t ? { callback_query_id: cq.id, text: t } : { callback_query_id: cq.id });
+  if (!chat || !chatsTelegram_()[chat]) { contestar(); return; } // desconocido: nada
+  const b = leerBotonTg(cq.data);
+  const editar = (texto, kb) => tg_('editMessageText', { chat_id: chat, message_id: cq.message.message_id, text: texto,
+    reply_markup: { inline_keyboard: kb || [] } });
+  if (!b) { contestar(); return; }
+  if (b.tipo === 'mas') {
+    const r = leerPresupuesto_();
+    const kb = r && tecladoRubros(r.data, b.y, b.m, b.id, true);
+    if (kb) tg_('editMessageReplyMarkup', { chat_id: chat, message_id: cq.message.message_id, reply_markup: { inline_keyboard: kb } });
+    contestar();
+    return;
+  }
+  const res = cambiarPresupuesto_(data => {
+    const R = rubrosTg(data.rubros);
+    const dest = R.lista.find(x => x.k === b.k && !x.off);
+    const mv = dest ? moverMovTg(data, b.y, b.m, b.id, b.k) : null;
+    return { y: b.y, mv: mv, rubro: dest ? dest.l : '', otros: catIdxTg(R, 'Otros gastos') };
+  }, r => !r.mv || r.mv.igual);
+  if (!res) { contestar(); editar(SIN_DOC_TG); return; }
+  if (!res.mv) { contestar(); editar('Ese gasto ya no está en el presupuesto (lo borraron o cambiaron desde la app).'); return; }
+  recordarOtrosOk_(res.mv.mov.n, b.k === res.otros);
+  contestar('Listo');
+  editar(textoMovido(res.mv.mov, res.rubro, b.y, b.m, b.k === res.otros));
+}
+
+// Notas que alguien dejó a propósito en Otros gastos (para no volver a preguntar)
+function otrosOkTg_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('TG_OTROS_OK') || '[]') || []; } catch (e) { return []; }
+}
+function recordarOtrosOk_(nota, si) {
+  const k = normTxt(nota);
+  let l = otrosOkTg_().filter(x => x !== k);
+  if (si) l.push(k);
+  PropertiesService.getScriptProperties().setProperty('TG_OTROS_OK', JSON.stringify(l.slice(-200)));
 }
 
 const SIN_DOC_TG = 'No encontré el presupuesto en la nube. Abre la app una vez con tu cuenta conectada y vuelve a intentar.';
 const AYUDA_TG = 'Escríbeme tus gastos y los anoto en el presupuesto de este mes:\n' +
   '• carne 25000, pañales 21000\n• taxi 15 mil\n• 25000 mercado D1\n\n' +
   'También entiendo:\n• borrar el último: quita lo último que anoté\n' +
-  '• cuánto llevo en mercado: lo que va este mes en ese rubro\n• cuánto llevo: el total del mes';
+  '• cambiar cava 73: te pregunto otra vez el rubro de ese gasto\n' +
+  '• cuánto llevo en mercado: lo que va este mes en ese rubro\n• cuánto llevo: el total del mes\n\n' +
+  'Si no sé el rubro de algo, te pregunto con botones y la próxima vez ya lo sé.';
 
 // Lee el presupuesto, aplica el cambio y lo guarda solo si nadie lo tocó en el
 // medio (si alguien sí, vuelve a empezar). nada(r) = true: no hay que guardar.
@@ -1848,11 +1921,19 @@ function mesHoyTg_() {
 
 // ── Funciones puras del bot (se prueban en node) ──
 
-/** Qué pide el mensaje: start, ayuda, borrar, cuanto o gastos. */
+/** Qué pide el mensaje: start, ayuda, cambiar, borrar, cuanto o gastos. */
 function ordenTelegram(texto) {
   const t = normTxt(texto).replace(/^[¿¡"'\s]+/, '');
   const st = t.match(/^\/start(?:@\w+)?(?:\s+(\S+))?$/);
   if (st) return { tipo: 'start', arg: st[1] || '' };
+  const cb = t.match(/^\/?(?:cambiar|cambia|cambiale|corregir|corrige|mover|mueve|rubro)\b(.*)$/);
+  // "cambiar llantas 200000" es un gasto: con un valor de 4 cifras o "mil" no es la orden
+  if (cb && !/\d{4}|\d[.,]\d{3}|\d\s*(?:mil|k|lucas|millon|millones|palo|palos)\b/.test(cb[1])) {
+    const arg = cb[1].replace(/[?¿!.]/g, ' ')
+      .replace(/^\s*(?:(?:el|la|lo|de)\b)?\s*(?:rubro\b)?\s*(?:(?:de|del|a)\b)?\s*/, '')
+      .replace(/^(?:el |lo |la )?ultim[oa]s?\b\s*/, '').trim();
+    return { tipo: 'cambiar', arg: arg };
+  }
   if (/\d/.test(t)) return { tipo: 'gastos' };
   if (!t || /^\/?(ayuda|help|hola|buenas|buenos dias|buenas tardes|buenas noches|\?+|que haces|como funciona)\b/.test(t)) return { tipo: 'ayuda' };
   if (/^\/?(borra|borrar|deshace|deshacer|deshaz|quita|quitar|elimina|eliminar)\b/.test(t)) return { tipo: 'borrar' };
@@ -2058,7 +2139,7 @@ function guessCat(n, hist, R) {
 }
 
 /** Del texto salen los gastos para anotar: {movs, sinMonto, dudosos}. */
-function planGastos(data, texto, y, m, base, quien, at) {
+function planGastos(data, texto, y, m, base, quien, at, otrosOk) {
   const R = rubrosTg(data && data.rubros);
   const hist = noteHistory(data, R.EC);
   const otros = catIdxTg(R, 'Otros gastos');
@@ -2068,6 +2149,9 @@ function planGastos(data, texto, y, m, base, quien, at) {
     let g = guessCat(x.n, hist, R);
     const r = R.lista.find(z => z.k === g.i);
     if (!r || r.off) g = { i: otros, sure: false }; // rubro escondido en la app
+    // Otros gastos solo por lo anotado antes (no por una palabra clave): pregunta,
+    // salvo que alguien ya haya dicho que eso va en Otros gastos
+    else if (g.i === otros && g.sure && kwCat(normTxt(x.n)) !== otros && (otrosOk || []).indexOf(normTxt(x.n)) < 0) g = { i: otros, sure: false };
     const n = String(x.n || 'Gasto').trim().slice(0, 80);
     if (!g.sure) dudosos.push(n);
     movs.push({ id: base + '_' + k, t: 'gas', i: g.i, v: x.v, n: n, by: quien, at: at });
@@ -2148,17 +2232,97 @@ function textoAnotados(plan, m) {
       : 'No entendí. Escríbeme algo como: carne 25000, pañales 21000';
   }
   const dud = new Set(plan.dudosos);
-  const lineas = plan.movs.map(x => '• ' + x.n + ' ' + pesosTg(x.v) + ' → ' + nombreRubroTg(R, x.i) + (dud.has(x.n) ? ' (no supe el rubro)' : ''));
+  const lineas = plan.movs.map(x => '• ' + x.n + ' ' + pesosTg(x.v) + ' → ' + nombreRubroTg(R, x.i) + (dud.has(x.n) ? ' (no supe el rubro, te pregunto abajo)' : ''));
   let t = 'Anotado en ' + mes + ':\n' + lineas.join('\n');
   if (plan.movs.length > 1) t += '\nTotal: ' + pesosTg(plan.movs.reduce((s, x) => s + x.v, 0));
   if (plan.sinMonto.length) t += '\n\nNo vi el valor de: ' + plan.sinMonto.join(', ') + '. Eso no lo anoté.';
-  t += '\n\nSi algo quedó mal, escribe "borrar el último" o cámbialo en la app.';
+  t += '\n\nSi algo quedó mal, escribe "borrar el último", o "cambiar" y el nombre para cambiarle el rubro.';
   return t;
 }
 function textoBorrados(quitados, m) {
   if (!quitados.length) return 'Eso ya no estaba en el presupuesto (lo cambiaron o borraron desde la app).';
   return 'Borré de ' + MESES_NOMBRE_[m] + ':\n' + quitados.map(x => '• ' + x.n + ' ' + pesosTg(x.v)).join('\n');
 }
+// Mueve un gasto anotado a otro rubro (como quitarlo y volverlo a poner). null si ya no está.
+function moverMovTg(data, y, m, id, k) {
+  const mo = mesTg(data, y, m);
+  const x = mo.mov.find(z => z && z.id === id);
+  if (!x || x.t !== 'gas') return null;
+  if (+x.i === +k) return { mov: x, igual: true };
+  const de = +x.i;
+  mo.gas[de] = Math.max(0, (+mo.gas[de] || 0) - (+x.v || 0)) + (+x.r || 0);
+  const base = +mo.gas[k] || 0;
+  mo.gas[k] = base - Math.min(base, +x.r || 0) + (+x.v || 0);
+  x.i = +k;
+  return { mov: x, de: de, igual: false };
+}
+// Botones: "r|año|mes|id|casilla" elige; "m|año|mes|id" muestra todos los rubros.
+function datoBotonTg(tipo, y, m, id, k) {
+  const d = tipo + '|' + y + '|' + m + '|' + id + (k === undefined ? '' : '|' + k);
+  return /^[A-Za-z0-9_-]+$/.test(String(id)) && d.length <= 64 ? d : '';
+}
+function leerBotonTg(s) {
+  const a = String(s || '').split('|');
+  const y = +a[1], m = +a[2], id = a[3], k = +a[4];
+  if (!(y >= 2000 && y < 3000 && m >= 0 && m < 12 && id && /^[A-Za-z0-9_-]+$/.test(id))) return null;
+  if (a[0] === 'm' && a.length === 4) return { tipo: 'mas', y: y, m: m, id: id };
+  if (a[0] === 'r' && a.length === 5 && Number.isInteger(k) && k >= 0) return { tipo: 'rubro', y: y, m: m, id: id, k: k };
+  return null;
+}
+// Los rubros que más usan primero (8), o todos; al final "dejar en Otros gastos".
+function tecladoRubros(data, y, m, id, todos) {
+  const R = rubrosTg(data && data.rubros);
+  const otros = catIdxTg(R, 'Otros gastos');
+  const vis = R.lista.filter(x => !x.off && x.k !== otros);
+  let lista;
+  if (todos) lista = vis;
+  else {
+    const cnt = {};
+    const take = ms => { if (ms && typeof ms === 'object') for (let i = 0; i < 12; i++) { const mo = ms[i];
+      if (mo && Array.isArray(mo.mov)) mo.mov.forEach(x => { if (x && x.t === 'gas' && +x.i !== otros) cnt[+x.i] = (cnt[+x.i] || 0) + 1; }); } };
+    if (data) { take(data.months); if (data.years && typeof data.years === 'object') Object.keys(data.years).forEach(k => data.years[k] && take(data.years[k].months)); }
+    const pref = ['Alimentos hogar', 'Restaurantes', 'Alimentos en horas laborables', 'Higiene personal', 'Mantenimiento del hogar',
+      'Transporte público y taxis', 'Plan médico y medicamentos', 'Entretenimiento (cine, paseos, etc.)', 'Ropa y calzado'].map(l => catIdxTg(R, l));
+    const rango = x => { const p = pref.indexOf(x.k); return p < 0 ? 99 : p; };
+    lista = vis.slice().sort((a, b) => (cnt[b.k] || 0) - (cnt[a.k] || 0) || rango(a) - rango(b) || a.k - b.k).slice(0, 8);
+  }
+  const btn = x => ({ text: x.l, callback_data: datoBotonTg('r', y, m, id, x.k) });
+  const filas = [];
+  for (let i = 0; i < lista.length; i += 2) filas.push(lista.slice(i, i + 2).map(btn));
+  const fin = [];
+  if (otros >= 0) fin.push({ text: 'Dejar en Otros gastos', callback_data: datoBotonTg('r', y, m, id, otros) });
+  if (!todos && vis.length > lista.length) fin.push({ text: 'Más rubros…', callback_data: datoBotonTg('m', y, m, id) });
+  if (fin.length) filas.push(fin);
+  if (filas.some(f => f.some(b => !b.callback_data))) return null; // id muy largo para Telegram
+  return filas;
+}
+function textoPregunta(mov) {
+  return '¿En qué rubro va ' + mov.n + ' ' + pesosTg(mov.v) + '?';
+}
+function textoMovido(mov, rubro, y, m, otros) {
+  if (otros) return '✓ ' + mov.n + ' ' + pesosTg(mov.v) + ' se queda en Otros gastos. No te vuelvo a preguntar por eso.';
+  return '✓ ' + mov.n + ' ' + pesosTg(mov.v) + ' → ' + rubro + ' (' + MESES_NOMBRE_[m] + ').\nLa próxima vez lo pongo ahí solo.';
+}
+// "cambiar cava 73": el gasto más reciente con ese nombre (este mes o el anterior);
+// sin nombre, lo de tu último mensaje.
+function buscarParaCambiar(data, y, m, arg, ult) {
+  const mesDe = (yy, mm) => { const d = esAnioActivoTg(data, yy) ? data : (data.years && data.years[String(yy)]);
+    const mo = d && d.months && d.months[mm]; return mo && Array.isArray(mo.mov) ? mo.mov : []; };
+  if (!arg) {
+    if (!ult) return [];
+    const movs = mesDe(ult.y, ult.m);
+    return ult.ids.map(id => movs.find(x => x && x.id === id)).filter(x => x && x.t === 'gas').map(x => ({ y: ult.y, m: ult.m, mov: x }));
+  }
+  const q = normTxt(arg);
+  const meses = [[y, m], m > 0 ? [y, m - 1] : [y - 1, 11]];
+  for (const [yy, mm] of meses) {
+    const movs = mesDe(yy, mm).filter(x => x && x.t === 'gas' && x.n);
+    const x = movs.slice().reverse().find(z => normTxt(z.n) === q) || movs.slice().reverse().find(z => normTxt(z.n).indexOf(q) >= 0);
+    if (x) return [{ y: yy, m: mm, mov: x }];
+  }
+  return [];
+}
+
 /** "cuánto llevo en mercado" → lo que va en ese rubro; sin rubro → total del mes. */
 function textoCuanto(data, y, m, arg) {
   const R = rubrosTg(data && data.rubros);
