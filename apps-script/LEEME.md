@@ -221,7 +221,7 @@ que quieres ver y el rubro de la app (el nombre de fábrica; si le cambias el no
 al rubro en la app, igual lo encuentra).
 Si no está en la lista, igual se carga con el nombre del remitente en "Otros gastos".
 Si la empresa no etiqueta sus correos, agrega su dominio en `CONFIG.REMITENTES`
-(así se leen Coomeva y Tigo). Para que también llegue a Kyuby, agrégala en
+(así se leen Coomeva, Tigo, Movistar y Enel). Para que también llegue a Kyuby, agrégala en
 `KYUBY_PROV` con el mismo nombre de proveedor que usa Kyuby.
 
 ## Actualizar el script
