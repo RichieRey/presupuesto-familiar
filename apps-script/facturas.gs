@@ -50,7 +50,7 @@ const CONFIG = {
   NOMINA_INGRESO: 'Ingreso #1 (Ricardo)',  // ingreso de la app donde se anota
   EXTRAS_INGRESO: 'Otros ingresos',        // ahí van las horas extras, aparte del sueldo ('' = no separarlas)
   NU_EXTRACTO: 'from:nu.com.co subject:"extracto de tu Cuenta Nu"', // correo mensual con el extracto de Nu
-  REMITENTES: ['coomevaextracto.com', 'facturas.tigo.com.co', 'factura.tigo.com.co'], // además de la etiqueta, se leen los correos de estos remitentes
+  REMITENTES: ['coomevaextracto.com', 'facturas.tigo.com.co', 'factura.tigo.com.co', 'mailc.movistar.co', 'clientescol.enel.com'], // además de la etiqueta, se leen los correos de estos remitentes
   DIAS: 40,                                // solo correos de los últimos N días
   HORA: 7,                                 // hora del activador diario (0-23)
 };
@@ -65,6 +65,7 @@ const PROVEEDORES = [
   { de: /epssanitas\.com/i,         nombre: 'Sanitas plan premium', rubro: 'Plan médico y medicamentos' },
   { de: /coomeva/i,                 nombre: 'Coomeva',              rubro: 'Cooperativa' },
   { de: /factura?s?\.tigo\.com\.co/i, nombre: 'Tigo móvil',           rubro: 'Otros gastos' },
+  { de: /movistar\.co/i,            nombre: 'Movistar (Tigo)',      rubro: 'Celular Ricardo' },
 ];
 const RUBRO_OTROS = 'Otros gastos';
 
@@ -352,6 +353,8 @@ function unaFecha_(s) {
     return iso_(m[3], MESES_[m[1].toLowerCase()], m[2]);                                       // Nov 23/26
   if ((m = /(\d{1,2})\s+(?:de\s+)?([a-z]{3})[a-z]*\.?\s+(?:de\s+)?(\d{4})/i.exec(s)) && MESES_[m[2].toLowerCase()])
     return iso_(m[3], MESES_[m[2].toLowerCase()], m[1]);                                       // 15 Dic. 2026
+  if ((m = /(\d{1,2})\s*\/\s*([a-z]{3})[a-z]*\.?\s*\/\s*(\d{4})/i.exec(s)) && MESES_[m[2].toLowerCase()])
+    return iso_(m[3], MESES_[m[2].toLowerCase()], m[1]);                                       // 22 / diciembre / 2026
   return '';
 }
 /** Fecha límite de pago escrita en el texto del correo ('' si no aparece). */
@@ -1019,12 +1022,20 @@ function reintentar(a) {
  * Decide qué se guarda: las nuevas, y las ya cargadas que ahora salen distinto.
  * Un correo sin monto ni fecha de una empresa que en otro correo sí los trae
  * no es una factura (aviso, recordatorio...): queda como 'dup' y no se muestra.
+ * Igual si la misma empresa vuelve a mandar la misma factura (mismo valor y vencimiento, ej. Movistar).
  */
 function cambios(leidos, antes, ahora) {
   const todos = Object.keys(antes || {}).map(k => antes[k]).filter(Boolean);
   const conDatos = de => leidos.concat(todos).some(o => o && o.de === de && (+o.v > 0 || o.due));
+  const vistas = {}; // empresa + valor + vencimiento → id del primer correo con esa factura
+  const llave = o => o && o.tipo !== 'ing' && o.de && +o.v > 0 && o.due && o.st !== 'dup' ? [o.de, +o.v, o.due].join('|') : '';
+  todos.forEach(o => { const k = llave(o); if (k && !vistas[k]) vistas[k] = o.id; });
+  leidos.slice().sort((a, b) => String(a.recibido || '').localeCompare(String(b.recibido || '')))
+    .forEach(o => { const k = llave(o); if (k && !vistas[k]) vistas[k] = o.id; });
   const out = [];
   leidos.forEach(it => {
+    const k = llave(it);
+    if (k && it.st === 'pend' && vistas[k] !== it.id && !(antes && antes[it.id])) it.st = 'dup';
     if (it.tipo !== 'ing' && it.st === 'pend' && !it.v && !it.due && it.de && conDatos(it.de)) it.st = 'dup';
     const a = antes && antes[it.id];
     if (!a) { out.push(it); return; }
@@ -1449,7 +1460,7 @@ const KYUBY_PROV = [
   { de: /tigo\.com\.co/i,                   prov: 'Tigo',                     nombre: 'Tigo móvil',           tipo: 'servicio' },
   { de: /enel\.com|codensa/i,               prov: 'Enel',                     nombre: 'Energía Enel',         tipo: 'servicio' },
   { de: /etb\.com\.co/i,                    prov: 'ETB',                      nombre: 'Internet ETB',         tipo: 'servicio' },
-  { de: /movistar\.com\.co|telefonica\.com/i, prov: 'Movistar',               nombre: 'Movistar',             tipo: 'servicio' },
+  { de: /movistar\.co|telefonica\.com/i,       prov: 'Movistar',               nombre: 'Movistar',             tipo: 'servicio' },
   { de: /acueducto\.com\.co/i,              prov: 'Acueducto de Bogotá',      nombre: 'Agua',                 tipo: 'servicio' },
   { de: /epssanitas\.com/i,                 prov: 'EPS Sanitas Plan Premium', nombre: 'Sanitas Plan Premium', tipo: 'otro' },
   { de: /coomeva/i,                         prov: 'Coomeva',                  nombre: 'Coomeva',              tipo: 'otro' },
